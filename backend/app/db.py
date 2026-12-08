@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    Session,
+    mapped_column,
+    relationship,
+    sessionmaker,
+)
+
+from .config import settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Instrument(Base):
+    __tablename__ = "instruments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    epic: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    symbol: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(32), default="ETF")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+    candles: Mapped[list[Candle]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    flags: Mapped[list[Flag]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    news: Mapped[list[NewsItem]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    predictions: Mapped[list[Prediction]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+
+
+class Candle(Base):
+    __tablename__ = "candles"
+    __table_args__ = (UniqueConstraint("instrument_id", "resolution", "ts", name="uq_candle"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    resolution: Mapped[str] = mapped_column(String(24), index=True)
+    ts: Mapped[int] = mapped_column(BigInteger, index=True)
+    open: Mapped[float] = mapped_column(Float)
+    high: Mapped[float] = mapped_column(Float)
+    low: Mapped[float] = mapped_column(Float)
+    close: Mapped[float] = mapped_column(Float)
+    volume: Mapped[float] = mapped_column(Float, default=0.0)
+
+    instrument: Mapped[Instrument] = relationship(back_populates="candles")
+
+
+class Flag(Base):
+    __tablename__ = "flags"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    resolution: Mapped[str] = mapped_column(String(24), index=True)
+    direction: Mapped[str] = mapped_column(String(8))  # bull | bear
+    status: Mapped[str] = mapped_column(String(16))  # forming | completed
+    pole_start_ts: Mapped[int] = mapped_column(BigInteger)
+    pole_end_ts: Mapped[int] = mapped_column(BigInteger)
+    flag_start_ts: Mapped[int] = mapped_column(BigInteger)
+    flag_end_ts: Mapped[int] = mapped_column(BigInteger)
+    breakout_ts: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    pole_height: Mapped[float] = mapped_column(Float)
+    flag_range: Mapped[float] = mapped_column(Float)
+    retracement: Mapped[float] = mapped_column(Float)
+    quality: Mapped[float] = mapped_column(Float)
+    target: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stop: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+    instrument: Mapped[Instrument] = relationship(back_populates="flags")
+
+
+class NewsItem(Base):
+    __tablename__ = "news_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(128), default="")
+    published_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    sentiment: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+    instrument: Mapped[Instrument] = relationship(back_populates="news")
+
+
+class AppMeta(Base):
+    __tablename__ = "app_meta"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+
+
+class Prediction(Base):
+    __tablename__ = "predictions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    resolution: Mapped[str] = mapped_column(String(24), default="MINUTE_15")
+    direction: Mapped[str] = mapped_column(String(8))  # bull | bear | neutral
+    probability: Mapped[float] = mapped_column(Float)
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    components: Mapped[str] = mapped_column(Text, default="{}")  # JSON string
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+    instrument: Mapped[Instrument] = relationship(back_populates="predictions")
+
+
+engine = create_engine(
+    settings.database_url,
+    connect_args={"check_same_thread": False} if settings.database_url.startswith("sqlite") else {},
+)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def init_db() -> None:
+    Base.metadata.create_all(bind=engine)
+
+
+def _wipe_market_data(db: Session) -> None:
+    for model in (Prediction, Flag, NewsItem, Candle, Instrument):
+        db.query(model).delete()
+
+
+def reset_for_data_source(db: Session, data_source: str) -> bool:
+    """Wipe stored market data when the configured data source changes.
+
+    Prevents showing stale mock data after switching to the real API (or back).
+    Legacy databases (created before the app_meta table existed) are also wiped
+    because their data cannot be attributed to a known source.
+    Returns True when a reset happened.
+    """
+    meta = db.get(AppMeta, "data_source")
+    if meta is None:
+        had_data = db.query(Instrument).count() > 0
+        if had_data:
+            _wipe_market_data(db)
+        db.add(AppMeta(key="data_source", value=data_source))
+        db.commit()
+        return had_data
+    if meta.value == data_source:
+        return False
+    _wipe_market_data(db)
+    meta.value = data_source
+    db.commit()
+    return True

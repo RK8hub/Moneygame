@@ -158,7 +158,7 @@ async def instrument_detail(
     if live is not None and settings.live_enabled:
         detail = await live.snapshot(epic.upper(), lookback, resolution)
     else:
-        detail = get_instrument_detail(db, epic.upper(), lookback)
+        detail = get_instrument_detail(db, epic.upper(), lookback, resolution)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Instrumento '{epic}' no encontrado")
     return detail

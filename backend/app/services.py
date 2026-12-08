@@ -401,6 +401,7 @@ def get_instrument_detail(
         candles_15m=candle_rows(resolution),
         candles_daily=candle_rows(settings.daily_resolution),
         news=[NewsOut.model_validate(item) for item in news_rows],
+        resolution=resolution,
     )
 
 

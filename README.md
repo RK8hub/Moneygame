@@ -11,6 +11,7 @@ Analizador de instrumentos (acciones, ETFs, índices, cripto, divisas y materias
 5. Muestra balance, disponible y P/L de la cuenta de Capital.com.
 6. Expone todo por REST y lo visualiza en un dashboard (buscador, watchlist, chart con marcadores, banderas, noticias y predicción).
 7. Mantiene el gráfico, las banderas y la probabilidad del instrumento seleccionado al día mediante WebSocket (con fallback REST).
+8. Motor de trading opcional (`backend/app/trading/`): opera banderas detectadas en modo paper o demo Capital.com, con aprendizaje determinista por resolución (regresión logística sobre calidad, ratio ganancia/riesgo, sentimiento, etc.).
 
 La predicción es **determinista** (misma entrada → misma salida). No usa LLM en el núcleo.
 
@@ -32,9 +33,14 @@ backend/                         frontend/
 │   │   ├── predictor.py         │       ├── CandleChart.tsx
 │   │   └── indicators.py        │       ├── FlagBadge.tsx
 │   ├── capital/                 │       ├── PredictionCard.tsx
-│   │   ├── client.py            │       └── NewsList.tsx
-│   │   └── stream.py  WS        └── vite.config.ts (proxy /api + WS → :8000)
-│   └── news/provider.py
+│   │   ├── client.py            │       ├── NewsList.tsx
+│   │   └── stream.py  WS        │       ├── TradingPanel.tsx
+│   ├── trading/                 │       ├── ResolutionPanel.tsx
+│   │   ├── engine.py  motor      │       └── ResolutionSwitcher.tsx
+│   │   ├── learner.py  RL        │   └── vite.config.ts (proxy /api + WS → :8000)
+│   │   ├── runtime_config.py    │
+│   │   └── api.py  WS REST       │
+│   ├── news/provider.py
 ├── tests/
 └── data/moneygame.db  (se crea al arrancar)
 ```
@@ -85,6 +91,20 @@ Por defecto usa datos **mock** deterministas; no necesitas credenciales. La watc
 | GET | `/api/live/status` | Estado del motor en vivo (fuente, conexión, instrumentos enfocados) |
 | WS | `/api/live` | Suscripción al instrumento abierto (`subscribe`/`unsubscribe`/`ping`) |
 | POST | `/api/refresh?epic=AAPL` | Re-descarga datos y recalcula banderas + predicciones (sin `epic`: toda la watchlist) |
+
+### Trading (bot de banderas)
+
+| Método | Ruta | Descripción |
+| --- | --- | --- |
+| GET | `/api/trading/status` | Estado del motor live (modo, paused, P/L, learner por resolución) |
+| GET | `/api/trading/trades` | Lista operaciones abiertas/cerradas con filtros de estado y resolución |
+| GET | `/api/trading/decisions` | Últimas decisiones del motor (apertura/cierre/omitida) |
+| POST | `/api/trading/run` | Ejecuta un ciclo de trading manualmente |
+| POST | `/api/trading/pause` | Pausa nuevas entradas |
+| POST | `/api/trading/resume` | Reanuda nuevas entradas |
+| POST | `/api/trading/trades/{id}/close` | Cierra una operación abierta manualmente |
+| GET | `/api/trading/resolutions` | Configuración de resoluciones del bot y estadísticas por resolución |
+| PUT | `/api/trading/resolutions` | Cambia resolución principal y resoluciones de trading del bot |
 
 Ejemplo para un agente:
 

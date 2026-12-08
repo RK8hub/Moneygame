@@ -36,7 +36,15 @@ function sourceLabel(source: string | null): string {
   return "Sin conexión";
 }
 
-export function InstrumentDetail({ detail, live }: { detail: Detail; live?: LiveInfo }) {
+export function InstrumentDetail({
+  detail,
+  live,
+  resolution: resolutionProp,
+}: {
+  detail: Detail;
+  live?: LiveInfo;
+  resolution?: string;
+}) {
   const changeColor =
     detail.change_pct == null
       ? "text-slate-400"
@@ -45,6 +53,7 @@ export function InstrumentDetail({ detail, live }: { detail: Detail; live?: Live
         : "text-rose-400";
 
   const badge = liveLabel(live);
+  const resolution = resolutionProp ?? detail.resolution ?? "MINUTE_15";
   const lastCandle = detail.candles_15m[detail.candles_15m.length - 1] ?? null;
   const activeFlags = detail.flags.filter((flag) => flag.status === "forming").length;
 
@@ -114,7 +123,7 @@ export function InstrumentDetail({ detail, live }: { detail: Detail; live?: Live
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#202936] px-3 py-2">
             <div className="flex items-center gap-2">
               <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                15m
+                {resolution.replace("_", " ")}
               </span>
               <span className="text-[10px] tabular-nums text-slate-500">
                 {detail.candles_15m.length} velas
@@ -143,6 +152,7 @@ export function InstrumentDetail({ detail, live }: { detail: Detail; live?: Live
               candles={detail.candles_15m}
               flags={detail.flags}
               lastCandle={lastCandle}
+              resolution={resolution}
               resetKey={live?.resetKey ?? 0}
             />
           </div>

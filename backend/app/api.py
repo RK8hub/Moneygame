@@ -151,11 +151,12 @@ async def instrument_detail(
     epic: str,
     request: Request,
     lookback: int | None = Query(default=None, ge=1, le=20),
+    resolution: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> InstrumentDetail:
     live = _live(request)
     if live is not None and settings.live_enabled:
-        detail = await live.snapshot(epic.upper(), lookback)
+        detail = await live.snapshot(epic.upper(), lookback, resolution)
     else:
         detail = get_instrument_detail(db, epic.upper(), lookback)
     if detail is None:
@@ -246,10 +247,19 @@ async def live_socket(websocket: WebSocket) -> None:
                 new_epic = str(message.get("epic") or "").strip().upper()
                 if not new_epic:
                     continue
+                new_resolution = str(message.get("resolution") or "").strip().upper() or None
+                new_lookback = message.get("lookback")
+                if new_lookback is not None:
+                    try:
+                        new_lookback = int(new_lookback)
+                        if new_lookback < 1 or new_lookback > 20:
+                            new_lookback = None
+                    except (TypeError, ValueError):
+                        new_lookback = None
                 if epic is not None:
                     live.remove_listener(epic, outbox)
                     await live.deactivate(epic)
-                activated = await live.activate(new_epic)
+                activated = await live.activate(new_epic, new_resolution)
                 if not activated:
                     epic = None
                     await outbox.put(
@@ -264,7 +274,7 @@ async def live_socket(websocket: WebSocket) -> None:
                     continue
                 epic = new_epic
                 live.add_listener(epic, outbox)
-                snapshot = await live.snapshot(epic)
+                snapshot = await live.snapshot(epic, lookback=new_lookback, resolution=new_resolution)
                 if snapshot is not None:
                     await outbox.put(
                         {

@@ -153,6 +153,7 @@ def _change_pct(candles: list[dict[str, Any]]) -> float | None:
 @dataclass
 class LiveState:
     epic: str
+    resolution: str = settings.flags_resolution
     candles_15m: list[dict[str, Any]] = field(default_factory=list)
     candles_daily: list[dict[str, Any]] = field(default_factory=list)
     flags_15m: list[dict[str, Any]] = field(default_factory=list)
@@ -259,22 +260,23 @@ class LiveEngine:
     # ------------------------------------------------------------------
     # subscriptions / listeners
     # ------------------------------------------------------------------
-    async def activate(self, epic: str) -> bool:
+    async def activate(self, epic: str, resolution: str | None = None) -> bool:
         epic = epic.strip().upper()
+        resolution = resolution or settings.flags_resolution
         self._subscribers[epic] = self._subscribers.get(epic, 0) + 1
         pending = self._pending_unsub.pop(epic, None)
         if pending is not None:
             pending.cancel()
 
         state = self._states.get(epic)
-        if state is None:
-            state = self._db_load_state(epic)
+        if state is None or state.resolution != resolution:
+            state = self._db_load_state(epic, resolution=resolution)
         if state is None:
             self._subscribers[epic] = max(0, self._subscribers[epic] - 1)
             return False
 
         if not state.candles_15m:
-            await self._backfill(epic)
+            await self._backfill(epic, resolution=resolution)
         else:
             self._analyze(state)
         await self._refresh_stream_subscription()
@@ -393,7 +395,7 @@ class LiveEngine:
             return
 
         changed = False
-        if resolution == settings.flags_resolution:
+        if resolution == state.resolution:
             changed = _merge_candle(state.candles_15m, candle, settings.candles_15m)
         elif resolution == settings.daily_resolution:
             changed = _merge_candle(state.candles_daily, candle, settings.candles_daily)
@@ -426,15 +428,16 @@ class LiveEngine:
             _merge_quote(
                 state.candles_15m,
                 bid,
-                settings.flags_resolution,
+                state.resolution,
                 settings.candles_15m,
             )
-            _merge_quote(
-                state.candles_daily,
-                bid,
-                settings.daily_resolution,
-                settings.candles_daily,
-            )
+            if state.resolution != settings.daily_resolution:
+                _merge_quote(
+                    state.candles_daily,
+                    bid,
+                    settings.daily_resolution,
+                    settings.candles_daily,
+                )
         state.last_update = time.time()
         state.source = "stream"
         state.dirty = True
@@ -445,7 +448,7 @@ class LiveEngine:
     def _analyze(self, state: LiveState) -> None:
         flags_15m = detect_flags(
             state.candles_15m,
-            settings.flags_resolution,
+            state.resolution,
             flags_candles_15m=settings.flags_candles_15m,
             flags_candles_daily=settings.flags_candles_daily,
             flags_grace_minutes=settings.flags_grace_minutes,
@@ -489,6 +492,7 @@ class LiveEngine:
         return {
             "type": "update",
             "epic": state.epic,
+            "resolution": state.resolution,
             "last_price": state.last_price,
             "change_pct": _change_pct(state.candles_15m),
             "bid": state.bid,
@@ -502,20 +506,30 @@ class LiveEngine:
             "source": state.source,
         }
 
-    async def snapshot(self, epic: str, lookback: int | None = None) -> dict[str, Any] | None:
-        return await asyncio.to_thread(self._snapshot_sync, epic.strip().upper(), lookback)
+    async def snapshot(
+        self, epic: str, lookback: int | None = None, resolution: str | None = None
+    ) -> dict[str, Any] | None:
+        return await asyncio.to_thread(
+            self._snapshot_sync, epic.strip().upper(), lookback, resolution
+        )
 
-    def _snapshot_sync(self, epic: str, lookback: int | None = None) -> dict[str, Any] | None:
+    def _snapshot_sync(
+        self,
+        epic: str,
+        lookback: int | None = None,
+        resolution: str | None = None,
+    ) -> dict[str, Any] | None:
+        resolution = resolution or settings.flags_resolution
         db = SessionLocal()
         try:
-            detail = get_instrument_detail(db, epic, lookback)
+            detail = get_instrument_detail(db, epic, lookback, resolution=resolution)
         finally:
             db.close()
         if detail is None:
             return None
         data = detail.model_dump()
         state = self._states.get(epic)
-        if state is not None:
+        if state is not None and state.resolution == resolution:
             data.update(
                 {
                     "last_price": state.last_price if state.last_price is not None else data.get("last_price"),
@@ -530,6 +544,7 @@ class LiveEngine:
         data["live"] = {
             "connected": self._source in ("stream", "mock"),
             "source": state.source if state is not None else self._source,
+            "resolution": resolution,
             "last_update": int(state.last_update or time.time()) if state is not None else int(time.time()),
         }
         return data
@@ -589,7 +604,7 @@ class LiveEngine:
             return
         changed = False
         for resolution, max_bars, target, cap in (
-            (settings.flags_resolution, 2, state.candles_15m, settings.candles_15m),
+            (state.resolution, 2, state.candles_15m, settings.candles_15m),
             (settings.daily_resolution, 2, state.candles_daily, settings.candles_daily),
         ):
             candles = await client.get_latest_candles(epic, resolution, max_bars)
@@ -601,23 +616,19 @@ class LiveEngine:
             state.dirty = True
             self._analyze(state)
 
-    async def _backfill(self, epic: str) -> None:
+    async def _backfill(self, epic: str, resolution: str | None = None) -> None:
         state = self._states.get(epic)
         if state is None:
-            state = self._db_load_state(epic)
+            state = self._db_load_state(epic, resolution=resolution)
         if state is None or self._client is None:
             return
         try:
-            for resolution, max_bars, target in (
-                (settings.flags_resolution, settings.candles_15m, "candles_15m"),
-                (settings.daily_resolution, settings.candles_daily, "candles_daily"),
-            ):
-                candles = await self._client.get_candles(epic, resolution, max_bars)
-                if not candles:
-                    continue
-                existing = getattr(state, target)
-                merged = _series(existing + candles, max_bars)
-                setattr(state, target, merged)
+            res = resolution or state.resolution
+            candles = await self._client.get_candles(epic, res, settings.candles_15m)
+            if candles:
+                existing = state.candles_15m
+                merged = _series(existing + candles, settings.candles_15m)
+                state.candles_15m = merged
             self._analyze(state)
             state.dirty = True
             state.last_update = time.time()
@@ -712,7 +723,7 @@ class LiveEngine:
                     continue
 
                 for resolution, candles in (
-                    (settings.flags_resolution, state.candles_15m),
+                    (state.resolution, state.candles_15m),
                     (settings.daily_resolution, state.candles_daily),
                 ):
                     for candle in candles[-3:]:
@@ -721,7 +732,7 @@ class LiveEngine:
                 sig_15m = _flag_signature(state.flags_15m)
                 if force or sig_15m != state.flags_sig_15m:
                     self._replace_flags(
-                        db, instrument, settings.flags_resolution, state.flags_15m
+                        db, instrument, state.resolution, state.flags_15m
                     )
                     state.flags_sig_15m = sig_15m
 
@@ -747,7 +758,7 @@ class LiveEngine:
                         db.add(
                             Prediction(
                                 instrument_id=instrument.id,
-                                resolution=settings.flags_resolution,
+                                resolution=state.resolution,
                                 direction=prediction["direction"],
                                 probability=float(prediction["probability"]),
                                 rationale=prediction.get("rationale", ""),
@@ -811,7 +822,8 @@ class LiveEngine:
     # ------------------------------------------------------------------
     # SQLite hydration
     # ------------------------------------------------------------------
-    def _db_load_state(self, epic: str) -> LiveState | None:
+    def _db_load_state(self, epic: str, resolution: str | None = None) -> LiveState | None:
+        resolution = resolution or settings.flags_resolution
         db = SessionLocal()
         try:
             instrument = db.query(Instrument).filter_by(epic=epic).one_or_none()
@@ -867,9 +879,10 @@ class LiveEngine:
 
             state = LiveState(
                 epic=epic,
-                candles_15m=load_candles(settings.flags_resolution),
+                resolution=resolution,
+                candles_15m=load_candles(resolution),
                 candles_daily=load_candles(settings.daily_resolution),
-                flags_15m=load_flags(settings.flags_resolution),
+                flags_15m=load_flags(resolution),
                 flags_daily=load_flags(settings.daily_resolution),
                 source=self._source,
             )

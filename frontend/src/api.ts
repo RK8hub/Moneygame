@@ -41,8 +41,16 @@ export function fetchInstruments(lookback = 5): Promise<InstrumentSummary[]> {
   return getJson<InstrumentSummary[]>(`/instruments?lookback=${lookback}`);
 }
 
-export function fetchInstrument(epic: string, lookback = 8): Promise<InstrumentDetail> {
-  return getJson<InstrumentDetail>(`/instruments/${encodeURIComponent(epic)}?lookback=${lookback}`);
+export function fetchInstrument(
+  epic: string,
+  lookback = 8,
+  resolution?: string,
+): Promise<InstrumentDetail> {
+  const params = new URLSearchParams({ lookback: String(lookback) });
+  if (resolution) params.set("resolution", resolution);
+  return getJson<InstrumentDetail>(
+    `/instruments/${encodeURIComponent(epic)}?${params.toString()}`,
+  );
 }
 
 export function refreshData(): Promise<RefreshResult> {

@@ -358,9 +358,13 @@ def list_instrument_summaries(db: Session, lookback: int | None = None) -> list[
 
 
 def get_instrument_detail(
-    db: Session, epic: str, lookback: int | None = None
+    db: Session,
+    epic: str,
+    lookback: int | None = None,
+    resolution: str | None = None,
 ) -> InstrumentDetail | None:
     lookback = lookback or settings.flags_lookback
+    resolution = resolution or settings.flags_resolution
     instrument = db.query(Instrument).filter_by(epic=epic).one_or_none()
     if instrument is None:
         return None
@@ -394,7 +398,7 @@ def get_instrument_detail(
 
     return InstrumentDetail(
         **_summary_fields(db, instrument, lookback),
-        candles_15m=candle_rows(settings.flags_resolution),
+        candles_15m=candle_rows(resolution),
         candles_daily=candle_rows(settings.daily_resolution),
         news=[NewsOut.model_validate(item) for item in news_rows],
     )

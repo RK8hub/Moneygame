@@ -15,6 +15,7 @@ interface Props {
   candles: Candle[];
   flags: Flag[];
   lastCandle?: Candle | null;
+  resolution?: string;
   resetKey?: number;
 }
 
@@ -28,7 +29,14 @@ function toSeriesCandle(candle: Candle) {
   };
 }
 
-export function CandleChart({ epic, candles, flags, lastCandle, resetKey }: Props) {
+export function CandleChart({
+  epic,
+  candles,
+  flags,
+  lastCandle,
+  resolution,
+  resetKey,
+}: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -106,9 +114,7 @@ export function CandleChart({ epic, candles, flags, lastCandle, resetKey }: Prop
     if (!series || !chart) return;
     series.setData(candles.map(toSeriesCandle));
     chart.timeScale().fitContent();
-    // Only a new instrument or a fresh snapshot should rebuild the series.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [epic, resetKey]);
+  }, [epic, resetKey, resolution]);
 
   useEffect(() => {
     const series = seriesRef.current;

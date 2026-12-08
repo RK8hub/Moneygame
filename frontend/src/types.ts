@@ -61,6 +61,7 @@ export interface InstrumentDetail extends InstrumentSummary {
   candles_15m: Candle[];
   candles_daily: Candle[];
   news: NewsItem[];
+  resolution: string;
 }
 
 export interface RefreshResult {
@@ -100,6 +101,7 @@ export interface LiveMeta {
   connected: boolean;
   source: string;
   last_update: number;
+  resolution: string;
 }
 
 export interface LiveSnapshot {
@@ -112,6 +114,7 @@ export interface LiveSnapshot {
 export interface LiveUpdate {
   type: "update";
   epic: string;
+  resolution: string;
   last_price: number | null;
   change_pct: number | null;
   bid: number | null;

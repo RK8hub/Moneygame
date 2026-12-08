@@ -11,6 +11,7 @@ import { AnalysisRail } from "./components/AnalysisRail";
 import { Icon } from "./components/Icon";
 import { InstrumentDetail } from "./components/InstrumentDetail";
 import { InstrumentList } from "./components/InstrumentList";
+import { ResolutionSwitcher } from "./components/ResolutionSwitcher";
 import { SearchBox } from "./components/SearchBox";
 import { TradingPanel } from "./components/TradingPanel";
 import { useLiveDetail } from "./hooks/useLiveDetail";
@@ -20,6 +21,7 @@ export default function App() {
   const [instruments, setInstruments] = useState<InstrumentSummary[]>([]);
   const [account, setAccount] = useState<Account | null>(null);
   const [selectedEpic, setSelectedEpic] = useState<string | null>(null);
+  const [resolution, setResolution] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [accountLoading, setAccountLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -32,7 +34,7 @@ export default function App() {
     lastUpdate,
     resetKey,
     reload: reloadDetail,
-  } = useLiveDetail(selectedEpic);
+  } = useLiveDetail(selectedEpic, resolution);
 
   selectedRef.current = selectedEpic;
 
@@ -159,6 +161,17 @@ export default function App() {
 
         <div className="ml-auto flex min-w-0 items-center gap-2">
           <AccountBar account={account} loading={accountLoading} />
+          <ResolutionSwitcher
+            options={[
+              { key: "MINUTE_15", label: "15m", seconds: 900 },
+              { key: "MINUTE_30", label: "30m", seconds: 1800 },
+              { key: "HOUR", label: "1h", seconds: 3600 },
+              { key: "HOUR_4", label: "4h", seconds: 14400 },
+              { key: "DAY", label: "1d", seconds: 86400 },
+            ]}
+            value={resolution ?? "MINUTE_15"}
+            onChange={(key: string) => setResolution(key)}
+          />
           <button
             onClick={handleRefresh}
             disabled={refreshing}
@@ -209,7 +222,11 @@ export default function App() {
               </div>
             </div>
           ) : detail ? (
-            <InstrumentDetail detail={detail} live={{ phase, source, lastUpdate, resetKey }} />
+            <InstrumentDetail
+              detail={detail}
+              live={{ phase, source, lastUpdate, resetKey }}
+              resolution={resolution ?? undefined}
+            />
           ) : (
             <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-6 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#243041] bg-[#10161f] text-slate-500">

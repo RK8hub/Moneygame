@@ -37,6 +37,7 @@ function mergeCandle(list: Candle[], candle: Candle, maxBars: number): Candle[] 
 function applyUpdate(detail: InstrumentDetail, update: LiveUpdate): InstrumentDetail {
   return {
     ...detail,
+    resolution: update.resolution ?? detail.resolution,
     last_price: update.last_price ?? detail.last_price,
     change_pct: update.change_pct ?? detail.change_pct,
     sentiment: update.sentiment ?? detail.sentiment,
@@ -51,7 +52,10 @@ function applyUpdate(detail: InstrumentDetail, update: LiveUpdate): InstrumentDe
   };
 }
 
-export function useLiveDetail(epic: string | null): LiveConnection {
+export function useLiveDetail(
+  epic: string | null,
+  resolution: string | null = null,
+): LiveConnection {
   const [detail, setDetail] = useState<InstrumentDetail | null>(null);
   const [phase, setPhase] = useState<LivePhase>("offline");
   const [source, setSource] = useState<string | null>(null);
@@ -93,7 +97,7 @@ export function useLiveDetail(epic: string | null): LiveConnection {
       setPhase("polling");
       const tick = async () => {
         try {
-          const data = await fetchInstrument(epic, 8);
+          const data = await fetchInstrument(epic, 8, resolution ?? undefined);
           if (stopped) return;
           gotSnapshot = true;
           setDetail(data);
@@ -146,7 +150,7 @@ export function useLiveDetail(epic: string | null): LiveConnection {
 
       ws.onopen = () => {
         retries = 0;
-        send({ type: "subscribe", epic });
+        send({ type: "subscribe", epic, resolution });
         stopHeartbeat();
         heartbeatTimer = window.setInterval(
           () => send({ type: "ping" }),
@@ -213,7 +217,7 @@ export function useLiveDetail(epic: string | null): LiveConnection {
       };
     };
 
-    fetchInstrument(epic, 8)
+    fetchInstrument(epic, 8, resolution ?? undefined)
       .then((data) => {
         if (stopped || gotSnapshot) return;
         hasData = true;
@@ -233,19 +237,19 @@ export function useLiveDetail(epic: string | null): LiveConnection {
       ws?.close();
       ws = null;
     };
-  }, [epic]);
+  }, [epic, resolution]);
 
   const reload = useCallback(async () => {
     if (!epic) return;
     try {
-      const data = await fetchInstrument(epic, 8);
+      const data = await fetchInstrument(epic, 8, resolution ?? undefined);
       setDetail(data);
       setLastUpdate(Math.floor(Date.now() / 1000));
       setResetKey((value) => value + 1);
     } catch {
       // keep the live state if the REST request fails
     }
-  }, [epic]);
+  }, [epic, resolution]);
 
   return { detail, phase, source, lastUpdate, resetKey, reload };
 }

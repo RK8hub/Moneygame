@@ -67,7 +67,7 @@ export function AnalysisRail({ detail, live }: { detail: InstrumentDetail; live:
             Panel de análisis
           </h2>
           <p className="truncate text-[10px] text-slate-600">
-            {detail.symbol} · 15m · heurística determinista
+            {detail.symbol} · {detail.resolution.replace("_", " ")} · heurística determinista
           </p>
         </div>
         <span className={`flex shrink-0 items-center gap-1 text-[10px] font-medium ${state.textColor}`}>

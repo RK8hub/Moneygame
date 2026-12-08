@@ -127,6 +127,6 @@ def predict_next_flag(
     return {
         "direction": direction,
         "probability": round(probability, 4),
-        "rationale": "; ".join(rationale_parts) + f" -> proxima bandera {direction}",
+        "rationale": "; ".join(rationale_parts) + f" -> próxima bandera {direction}",
         "components": components,
     }

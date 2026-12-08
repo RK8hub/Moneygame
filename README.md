@@ -112,6 +112,9 @@ Copia `backend/.env.example` a `backend/.env`:
 | `FLAGS_RESOLUTION` / `DAILY_RESOLUTION` | `MINUTE_15` / `DAY` | Temporalidades |
 | `CANDLES_15M` / `CANDLES_DAILY` | 260 / 160 | Velas a descargar |
 | `FLAGS_LOOKBACK` | 5 | Banderas por defecto en el resumen |
+| `FLAGS_CANDLE_COUNT_15M` | 260 | Velas de 15 min consideradas para la detección de banderas |
+| `FLAGS_CANDLE_COUNT_DAILY` | 160 | Velas diarias consideradas para la detección de banderas |
+| `FLAGS_GRAACE_MINUTES` | 60 | Minutos sin ruptura antes de considerar una bandera expirada |
 | `AUTO_REFRESH` | `true` | Activa el refresco en segundo plano |
 | `REFRESH_INTERVAL_SECONDS` | 300 | Intervalo mínimo entre refrescos (mín. 30s) |
 | `STARTUP_REFRESH` | `true` | Refresca al arrancar aunque haya datos |

@@ -37,6 +37,16 @@ refresh_state: dict[str, Any] = {
 }
 
 
+def is_refreshing() -> bool:
+    """Indica si hay un refresco en curso."""
+    return bool(refresh_state.get("last_started_at") and not refresh_state.get("last_finished_at"))
+
+
+def schedule_refresh() -> None:
+    """Marca que se debe disparar un refresco en el próximo ciclo del scheduler."""
+    refresh_state["schedule_pending"] = True
+
+
 def _store_candles(db: Session, instrument: Instrument, resolution: str, candles: list[dict]) -> None:
     db.query(Candle).filter_by(instrument_id=instrument.id, resolution=resolution).delete()
     for candle in candles:
@@ -97,8 +107,20 @@ def analyze_candles(
     lookback: int | None = None,
 ) -> tuple[list[dict], list[dict], dict]:
     """Detect flags and predict the next one for an already-loaded series."""
-    flags_15m = detect_flags(candles_15m, settings.flags_resolution)
-    flags_daily = detect_flags(candles_daily, settings.daily_resolution)
+    flags_15m = detect_flags(
+        candles_15m,
+        settings.flags_resolution,
+        flags_candles_15m=settings.flags_candles_15m,
+        flags_candles_daily=settings.flags_candles_daily,
+        flags_grace_minutes=settings.flags_grace_minutes,
+    )
+    flags_daily = detect_flags(
+        candles_daily,
+        settings.daily_resolution,
+        flags_candles_15m=settings.flags_candles_15m,
+        flags_candles_daily=settings.flags_candles_daily,
+        flags_grace_minutes=settings.flags_grace_minutes,
+    )
     prediction = predict_next_flag(
         flags_15m,
         flags_daily,
@@ -131,7 +153,13 @@ async def refresh_instrument(
                 logger.warning("Candles no disponibles para %s %s: %s", instrument.epic, resolution, exc)
                 candles = []
             _store_candles(db, instrument, resolution, candles)
-            detected = detect_flags(candles, resolution)
+            detected = detect_flags(
+                candles,
+                resolution,
+                flags_candles_15m=settings.flags_candles_15m,
+                flags_candles_daily=settings.flags_candles_daily,
+                flags_grace_minutes=settings.flags_grace_minutes,
+            )
             _store_flags(db, instrument, resolution, detected)
             detected_by_resolution[resolution] = detected
             total_flags += len(detected)

@@ -5,6 +5,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .capital.client import CapitalError, get_capital_client
@@ -12,6 +13,8 @@ from .config import settings
 from .db import Instrument, SessionLocal
 from .schemas import (
     AccountOut,
+    FlagSettingsRequest,
+    FlagSettingsResponse,
     InstrumentCreate,
     InstrumentDetail,
     InstrumentSummary,
@@ -177,6 +180,35 @@ async def refresh(
     except CapitalError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return RefreshResult(**result)
+
+
+@router.get("/settings/flags", response_model=FlagSettingsResponse)
+def get_flag_settings() -> FlagSettingsResponse:
+    return FlagSettingsResponse(
+        flags_candles_15m=int(settings.flags_candles_15m),
+        flags_candles_daily=int(settings.flags_candles_daily),
+        flags_grace_minutes=int(settings.flags_grace_minutes),
+    )
+
+
+@router.post("/settings/flags", response_model=FlagSettingsResponse)
+def set_flag_settings(payload: FlagSettingsRequest) -> FlagSettingsResponse:
+    if payload.flags_candles_15m < 1:
+        raise HTTPException(status_code=400, detail="flags_candles_15m debe ser >= 1")
+    if payload.flags_candles_daily < 1:
+        raise HTTPException(status_code=400, detail="flags_candles_daily debe ser >= 1")
+    if payload.flags_grace_minutes < 0:
+        raise HTTPException(status_code=400, detail="flags_grace_minutes debe ser >= 0")
+
+    settings.flags_candles_15m = payload.flags_candles_15m
+    settings.flags_candles_daily = payload.flags_candles_daily
+    settings.flags_grace_minutes = payload.flags_grace_minutes
+
+    return FlagSettingsResponse(
+        flags_candles_15m=int(settings.flags_candles_15m),
+        flags_candles_daily=int(settings.flags_candles_daily),
+        flags_grace_minutes=int(settings.flags_grace_minutes),
+    )
 
 
 async def _live_sender(websocket: WebSocket, outbox: asyncio.Queue[Any]) -> None:

@@ -443,8 +443,20 @@ class LiveEngine:
     # analysis / push / snapshots
     # ------------------------------------------------------------------
     def _analyze(self, state: LiveState) -> None:
-        flags_15m = detect_flags(state.candles_15m, settings.flags_resolution)
-        flags_daily = detect_flags(state.candles_daily, settings.daily_resolution)
+        flags_15m = detect_flags(
+            state.candles_15m,
+            settings.flags_resolution,
+            flags_candles_15m=settings.flags_candles_15m,
+            flags_candles_daily=settings.flags_candles_daily,
+            flags_grace_minutes=settings.flags_grace_minutes,
+        )
+        flags_daily = detect_flags(
+            state.candles_daily,
+            settings.daily_resolution,
+            flags_candles_15m=settings.flags_candles_15m,
+            flags_candles_daily=settings.flags_candles_daily,
+            flags_grace_minutes=settings.flags_grace_minutes,
+        )
         prediction = predict_next_flag(
             flags_15m,
             flags_daily,

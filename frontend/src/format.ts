@@ -53,3 +53,16 @@ export function fmtMoney(value: number | null, currency: string): string {
     })} ${currency}`;
   }
 }
+
+export function resolutionLabel(key: string): string {
+  const labels: Record<string, string> = {
+    MINUTE: "1m",
+    MINUTE_5: "5m",
+    MINUTE_15: "15m",
+    MINUTE_30: "30m",
+    HOUR: "1h",
+    HOUR_4: "4h",
+    DAY: "1d",
+  };
+  return labels[key] ?? key;
+}

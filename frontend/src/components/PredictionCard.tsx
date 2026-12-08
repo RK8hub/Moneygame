@@ -2,6 +2,23 @@ import type { Prediction } from "../types";
 import { fmtProb } from "../format";
 import { Icon } from "./Icon";
 
+const COMPONENT_LABELS: Record<string, string> = {
+  basis: "Base",
+  forming_flag: "bandera en formación",
+  sequence: "secuencia",
+  forming_quality: "calidad de formación",
+  forming_resolution: "resolución de formación",
+  momentum: "momentum",
+  sentiment_alignment: "alineación sentimiento",
+  daily_agreement: "acuerdo diario",
+  last_flag_quality: "calidad última bandera",
+  last_flag_direction: "dirección última bandera",
+};
+
+function translateKey(key: string): string {
+  return COMPONENT_LABELS[key] ?? key;
+}
+
 export function PredictionCard({ prediction }: { prediction: Prediction | null }) {
   if (!prediction) {
     return (
@@ -50,7 +67,7 @@ export function PredictionCard({ prediction }: { prediction: Prediction | null }
         {components.map(([key, value]) => (
           <div key={key} className="rounded border border-[#202936] bg-[#0a0e13]/60 px-1.5 py-1">
             <p className="truncate text-[8px] uppercase tracking-[0.1em] text-slate-600" title={key}>
-              {key}
+              {translateKey(key)}
             </p>
             <p className="mt-0.5 truncate text-[10px] font-medium text-slate-300" title={String(value)}>
               {String(value)}

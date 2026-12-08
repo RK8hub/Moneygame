@@ -79,6 +79,18 @@ class RefreshResult(BaseModel):
     source: str
 
 
+class FlagSettingsRequest(BaseModel):
+    flags_candles_15m: int = 260
+    flags_candles_daily: int = 160
+    flags_grace_minutes: int = 60
+
+
+class FlagSettingsResponse(BaseModel):
+    flags_candles_15m: int
+    flags_candles_daily: int
+    flags_grace_minutes: int
+
+
 class AccountOut(BaseModel):
     account_id: str
     account_name: str
@@ -107,3 +119,98 @@ class MarketSearchResult(BaseModel):
 
 class InstrumentCreate(BaseModel):
     epic: str
+
+
+# --------------------------------------------------------------------------- #
+# Trading
+# --------------------------------------------------------------------------- #
+class TradeOut(BaseModel):
+    id: int
+    epic: str
+    symbol: str
+    direction: str
+    mode: str
+    resolution: str
+    status: str
+    size: float
+    entry_price: float
+    stop: float
+    target: float
+    opened_at: int
+    closed_at: int | None = None
+    exit_price: float | None = None
+    exit_reason: str | None = None
+    pnl: float | None = None
+    r_multiple: float | None = None
+    p_win: float | None = None
+    last_price: float | None = None
+    unrealized_pnl: float | None = None
+
+
+class DecisionOut(BaseModel):
+    at: int
+    epic: str
+    action: str
+    reason: str
+    resolution: str | None = None
+
+
+class TradingStatusOut(BaseModel):
+    enabled: bool
+    mode: str
+    paused: bool
+    config_error: str | None = None
+    warning: str | None = None
+    paper_balance: float | None = None
+    open_trades: int
+    closed_trades: int
+    wins: int
+    win_rate: float | None = None
+    total_pnl: float
+    avg_r: float | None = None
+    profit_factor: float | None = None
+    learner: dict
+    learner_resolution: str
+    learners: dict
+    limits: dict
+    cycle: dict
+
+
+class ResolutionOption(BaseModel):
+    key: str
+    label: str
+    seconds: int
+
+
+class ResolutionStat(BaseModel):
+    resolution: str
+    label: str
+    seconds: int
+    active: bool
+    open: int
+    closed: int
+    wins: int
+    win_rate: float | None = None
+    avg_r: float | None = None
+    total_pnl: float
+    profit_factor: float | None = None
+    phase: str
+    samples: int
+    min_trades_to_learn: int
+    reliable: bool
+
+
+class ResolutionConfig(BaseModel):
+    main: str
+    trading: list[str]
+    daily: str
+    available: list[ResolutionOption]
+    stats: list[ResolutionStat]
+    refresh_seconds: int
+    refreshing: bool
+    min_trades_to_learn: int
+
+
+class ResolutionUpdate(BaseModel):
+    main: str | None = None
+    trading: list[str] | None = None

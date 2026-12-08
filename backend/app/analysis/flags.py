@@ -13,6 +13,7 @@ The detector is fully deterministic: same candles produce the same flags.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from .indicators import atr_series, average
@@ -35,11 +36,45 @@ def detect_flags(
     pole_atr_mult: float = 2.5,
     max_retracement: float = 0.55,
     max_flag_range_ratio: float = 0.55,
+    flags_candles_15m: int | None = None,
+    flags_candles_daily: int | None = None,
+    flags_grace_minutes: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return detected flags ordered from oldest to newest."""
+    """Return detected flags ordered from oldest to newest.
+
+    Parameters
+    ----------
+    candles : list[Candle]
+        Lista de velas ordenadas cronológicamente.
+    resolution : str
+        Temporalidad ("MINUTE_15", "DAY", etc.).
+    pole_min_bars, pole_max_bars : int
+        Rango de velas para el polo (4‑10 por defecto).
+    flag_min_bars, flag_max_bars : int
+        Rango de velas para la bandera (4‑25 por defecto).
+    atr_period, pole_atr_mult, max_retracement, max_flag_range_ratio : parámetros técnicos.
+    flags_candles_15m : int | None
+        Número máximo de velas de 15 min que se consideran para la búsqueda.
+        Si es ``None``, se usa el valor por defecto (260).
+    flags_candles_daily : int | None
+        Idem para velas diarias; si es ``None``, se usa el valor por defecto (160).
+    flags_grace_minutes : int | None
+        Tiempo (en minutos) sin ruptura después del cual la bandera se considera expirada.
+        Si es ``None``, no se aplica expirado.
+    """
     n = len(candles)
     if n < atr_period + pole_min_bars + flag_min_bars:
         return []
+
+    # Effective candle counts per resolution
+    if flags_candles_15m is not None:
+        cands_15m = flags_candles_15m
+    else:
+        cands_15m = 260  # default 15‑min candles
+    if flags_candles_daily is not None:
+        cands_daily = flags_candles_daily
+    else:
+        cands_daily = 160  # default daily candles
 
     atrs = atr_series(candles, atr_period)
     flags: list[dict[str, Any]] = []
@@ -48,7 +83,12 @@ def detect_flags(
     while i <= n - (pole_min_bars + flag_min_bars):
         best: dict[str, Any] | None = None
 
-        for length in range(pole_min_bars, pole_max_bars + 1):
+        # Longitud máxima permitida según resolución
+        max_len_15m = min(pole_max_bars, cands_15m) if resolution == "MINUTE_15" else pole_max_bars
+        max_len_daily = min(pole_max_bars, cands_daily) if resolution == "DAY" else pole_max_bars
+        max_len = max_len_15m if resolution == "MINUTE_15" else max_len_daily
+
+        for length in range(pole_min_bars, min(max_len + 1, n - i + 1)):
             end = i + length
             if end > n:
                 break
@@ -98,12 +138,14 @@ def detect_flags(
         flag_end: int | None = None
         breakout: int | None = None
 
-        for k in range(pole_end, min(n, pole_end + flag_max_bars + 1)):
+        # Longitud máxima de la bandera según resolución
+        max_flag_len_15m = min(flag_max_bars, cands_15m) if resolution == "MINUTE_15" else flag_max_bars
+        max_flag_len_daily = min(flag_max_bars, cands_daily) if resolution == "DAY" else flag_max_bars
+        max_flag_len = max_flag_len_15m if resolution == "MINUTE_15" else max_flag_len_daily
+
+        for k in range(pole_end, min(n, pole_end + max_flag_len + 1)):
             candle = candles[k]
 
-            # Breakout is evaluated against the *previous* flag channel.
-            # Live OHLC frames do not include volume; treat it as unknown
-            # instead of blocking a valid breakout until REST reconciles it.
             if flag_end is not None:
                 volume = float(candle.get("volume") or 0.0)
                 volume_ok = volume <= 0 or volume >= 0.6 * avg_vol
@@ -152,6 +194,16 @@ def detect_flags(
         )
 
         status = "completed" if breakout is not None else "forming"
+
+        # Grace period: if the flag has no breakout and its end time is older than
+        # flags_grace_minutes, treat it as "completed" (or "expired")
+        if flags_grace_minutes is not None and breakout is None:
+            flag_end_ts = int(candles[flag_end]["ts"]) if flag_end is not None else 0
+            now_minutes = (int(time.time()) // 60)  # minutes since epoch
+            flag_age_minutes = (now_minutes - flag_end_ts // 60) if flag_end_ts else 0
+            if flag_age_minutes > flags_grace_minutes:
+                status = "completed"  # or "expired" – here we treat it as completed
+
         target: float | None = None
         stop: float | None = None
         if breakout is not None:
@@ -169,7 +221,7 @@ def detect_flags(
                 "pole_start_ts": int(candles[pole_start]["ts"]),
                 "pole_end_ts": int(candles[pole_end - 1]["ts"]),
                 "flag_start_ts": int(candles[pole_end]["ts"]),
-                "flag_end_ts": int(candles[flag_end]["ts"]),
+                "flag_end_ts": int(candles[flag_end]["ts"]) if flag_end is not None else None,
                 "breakout_ts": int(candles[breakout]["ts"]) if breakout is not None else None,
                 "pole_height": height,
                 "flag_range": flag_range,

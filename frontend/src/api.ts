@@ -1,9 +1,13 @@
 import type {
   Account,
+  Decision,
   InstrumentDetail,
   InstrumentSummary,
   MarketSearchResult,
   RefreshResult,
+  ResolutionConfig,
+  TradingStatus,
+  TradeRow,
 } from "./types";
 
 const BASE = "/api";
@@ -15,6 +19,22 @@ async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(`${response.status} ${response.statusText}: ${message}`);
   }
   return (await response.json()) as T;
+}
+
+async function postJson<T>(path: string, body?: unknown): Promise<T> {
+  return getJson<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+async function putJson<T>(path: string, body?: unknown): Promise<T> {
+  return getJson<T>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
 }
 
 export function fetchInstruments(lookback = 5): Promise<InstrumentSummary[]> {
@@ -57,4 +77,60 @@ export function liveUrl(): string {
   if (configured) return configured;
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/api/live`;
+}
+
+// --------------------------------------------------------------------------- #
+// Trading (bot de aprendizaje de banderas)
+// --------------------------------------------------------------------------- #
+
+export function fetchTradingStatus(): Promise<TradingStatus> {
+  return getJson<TradingStatus>("/trading/status");
+}
+
+export function fetchTrades(
+  status: "open" | "closed" = "open",
+  limit = 50,
+): Promise<TradeRow[]> {
+  const params = new URLSearchParams({ status, limit: String(limit) });
+  return getJson<TradeRow[]>(`/trading/trades?${params.toString()}`);
+}
+
+export function fetchDecisions(): Promise<Decision[]> {
+  return getJson<Decision[]>("/trading/decisions");
+}
+
+export function runTradingCycle(): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>("/trading/run");
+}
+
+export function closeTrade(tradeId: number): Promise<TradeRow> {
+  return postJson<TradeRow>(`/trading/trades/${tradeId}/close`);
+}
+
+export function setTradingPaused(paused: boolean): Promise<{ paused: boolean }> {
+  const path = paused ? "/trading/pause" : "/trading/resume";
+  return postJson<{ paused: boolean }>(path);
+}
+
+export function fetchResolutions(): Promise<ResolutionConfig> {
+  return getJson<ResolutionConfig>("/trading/resolutions");
+}
+
+export function saveResolutions(body: {
+  main?: string;
+  trading?: string[];
+}): Promise<ResolutionConfig> {
+  return putJson<ResolutionConfig>("/trading/resolutions", body);
+}
+
+export function waitForRefresh(maxSeconds = 30): Promise<ResolutionConfig> {
+  const deadline = Date.now() + maxSeconds * 1000;
+  const poll = async (): Promise<ResolutionConfig> => {
+    const cfg = await fetchResolutions();
+    if (!cfg.refreshing) return cfg;
+    if (Date.now() > deadline) return cfg;
+    await new Promise((r) => setTimeout(r, 1000));
+    return poll();
+  };
+  return poll();
 }

@@ -140,3 +140,98 @@ export type LiveMessage =
   | { type: "pong" };
 
 export type LivePhase = "connecting" | "live" | "polling" | "offline";
+
+// --------------------------------------------------------------------------- #
+// Trading
+// --------------------------------------------------------------------------- #
+
+export type TradeDirection = "buy" | "sell";
+export type TradeMode = "paper" | "demo";
+export type TradeStatus = "open" | "closed";
+
+export interface TradeRow {
+  id: number;
+  epic: string;
+  symbol: string;
+  direction: TradeDirection;
+  mode: TradeMode;
+  resolution: string;
+  status: TradeStatus;
+  size: number;
+  entry_price: number;
+  stop: number;
+  target: number;
+  opened_at: number;
+  closed_at: number | null;
+  exit_price: number | null;
+  exit_reason: string | null;
+  pnl: number | null;
+  r_multiple: number | null;
+  p_win: number | null;
+  last_price: number | null;
+  unrealized_pnl: number | null;
+}
+
+export interface Decision {
+  at: number;
+  epic: string;
+  action: string;
+  reason: string;
+  resolution: string | null;
+}
+
+export interface TradingStatus {
+  enabled: boolean;
+  mode: TradeMode;
+  paused: boolean;
+  config_error: string | null;
+  warning: string | null;
+  paper_balance: number | null;
+  open_trades: number;
+  closed_trades: number;
+  wins: number;
+  win_rate: number | null;
+  total_pnl: number;
+  avg_r: number | null;
+  profit_factor: number | null;
+  learner: Record<string, any>;
+  learner_resolution: string;
+  learners: Record<string, any>;
+  limits: Record<string, any>;
+  cycle: Record<string, any>;
+}
+
+export interface ResolutionOption {
+  key: string;
+  label: string;
+  seconds: number;
+}
+
+export interface ResolutionStat {
+  resolution: string;
+  label: string;
+  seconds: number;
+  active: boolean;
+  open: number;
+  closed: number;
+  wins: number;
+  win_rate: number | null;
+  avg_r: number | null;
+  total_pnl: number;
+  profit_factor: number | null;
+  phase: string;
+  samples: number;
+  min_trades_to_learn: number;
+  reliable: boolean;
+}
+
+export interface ResolutionConfig {
+  main: string;
+  trading: string[];
+  daily: string;
+  available: ResolutionOption[];
+  stats: ResolutionStat[];
+  refresh_seconds: number;
+  refreshing: boolean;
+  min_trades_to_learn: number;
+}

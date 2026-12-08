@@ -45,10 +45,11 @@ class Instrument(Base):
         DateTime, default=lambda: datetime.now(timezone.utc)
     )
 
-    candles: Mapped[list[Candle]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
-    flags: Mapped[list[Flag]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
-    news: Mapped[list[NewsItem]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
-    predictions: Mapped[list[Prediction]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    candles: Mapped[list["Candle"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    flags: Mapped[list["Flag"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    news: Mapped[list["NewsItem"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    predictions: Mapped[list["Prediction"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    trades: Mapped[list["Trade"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
 
 
 class Candle(Base):
@@ -136,6 +137,39 @@ class Prediction(Base):
     instrument: Mapped[Instrument] = relationship(back_populates="predictions")
 
 
+class Trade(Base):
+    """Una operación del bot (simulada o en la cuenta demo)."""
+
+    __tablename__ = "trades"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signal_key: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    epic: Mapped[str] = mapped_column(String(64), index=True)
+    symbol: Mapped[str] = mapped_column(String(64), default="")
+    direction: Mapped[str] = mapped_column(String(8))  # buy | sell
+    mode: Mapped[str] = mapped_column(String(8), default="paper")  # paper | demo
+    resolution: Mapped[str] = mapped_column(String(24), default="MINUTE_15", index=True)
+    status: Mapped[str] = mapped_column(String(8), index=True, default="open")  # open | closed
+    size: Mapped[float] = mapped_column(Float)
+    entry_price: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float] = mapped_column(Float)
+    risk_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    opened_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    closed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    r_multiple: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p_win: Mapped[float | None] = mapped_column(Float, nullable=True)
+    deal_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    features: Mapped[str] = mapped_column(Text, default="{}")  # JSON usado por el aprendizaje
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    instrument: Mapped[Instrument] = relationship(back_populates="trades")
+
+
 engine = create_engine(
     settings.database_url,
     connect_args={"check_same_thread": False} if settings.database_url.startswith("sqlite") else {},
@@ -158,7 +192,7 @@ def init_db() -> None:
 
 
 def _wipe_market_data(db: Session) -> None:
-    for model in (Prediction, Flag, NewsItem, Candle, Instrument):
+    for model in (Prediction, Flag, NewsItem, Candle, Instrument, Trade):
         db.query(model).delete()
 
 

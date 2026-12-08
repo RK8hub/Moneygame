@@ -12,6 +12,8 @@ from .db import Instrument, SessionLocal, init_db, reset_for_data_source
 from .live import LiveEngine
 from .scheduler import start_auto_refresh, stop_auto_refresh
 from .services import refresh_all
+from .trading import api as trading_api
+from .trading.runtime_config import load as load_runtime_config
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("moneygame")
@@ -27,6 +29,7 @@ async def lifespan(app: FastAPI):
                 "Cambio de fuente de datos: se limpiaron los datos anteriores (%s).",
                 settings.data_source,
             )
+        load_runtime_config(db)
         if settings.startup_refresh or db.query(Instrument).count() == 0:
             logger.info("Refresco inicial (%s)...", settings.data_source)
             try:
@@ -58,3 +61,4 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+app.include_router(trading_api.router)

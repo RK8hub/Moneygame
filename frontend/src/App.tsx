@@ -12,6 +12,7 @@ import { Icon } from "./components/Icon";
 import { InstrumentDetail } from "./components/InstrumentDetail";
 import { InstrumentList } from "./components/InstrumentList";
 import { SearchBox } from "./components/SearchBox";
+import { TradingPanel } from "./components/TradingPanel";
 import { useLiveDetail } from "./hooks/useLiveDetail";
 import type { Account, InstrumentSummary } from "./types";
 
@@ -225,12 +226,15 @@ export default function App() {
           )}
         </main>
 
-        <aside className="min-h-0 border-t border-[#202936] bg-[#0d1219] md:col-span-2 lg:col-span-1 lg:border-l lg:border-t-0">
+        <aside className="min-h-0 border-t border-[#202936] bg-[#0d1219] md:col-span-2 lg:col-span-1 lg:border-l lg:border-t-0 overflow-y-auto">
           {detail ? (
-            <AnalysisRail detail={detail} live={{ phase, source, lastUpdate }} />
+            <>
+              <AnalysisRail detail={detail} live={{ phase, source, lastUpdate }} />
+              <TradingPanel />
+            </>
           ) : (
             <div className="flex h-full min-h-[240px] items-center justify-center p-6 text-center text-xs text-slate-500">
-              La predicción, banderas y noticias aparecerán aquí.
+              La predicción, banderas, noticias y trading aparecerán aquí.
             </div>
           )}
         </aside>

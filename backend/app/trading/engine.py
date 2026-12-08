@@ -36,6 +36,7 @@ from ..capital.client import (
     CapitalError,
     get_capital_client,
 )
+from ..config import RESOLUTIONS, settings
 from . import learner
 from . import runtime_config
 from ..db import AppMeta, Candle, Flag, Instrument, Prediction, Trade

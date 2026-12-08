@@ -189,6 +189,25 @@ if settings.database_url.startswith("sqlite"):
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    _migrate_trades()
+
+
+def _migrate_trades() -> None:
+    """Añade columnas faltantes a bases de datos creadas con versiones anteriores."""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    if "trades" not in insp.get_table_names():
+        return
+    columns = {c["name"] for c in insp.get_columns("trades")}
+    if "instrument_id" not in columns:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "ALTER TABLE trades ADD COLUMN instrument_id INTEGER "
+                    "REFERENCES instruments(id) ON DELETE CASCADE"
+                )
+            )
 
 
 def _wipe_market_data(db: Session) -> None:

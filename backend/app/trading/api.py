@@ -86,7 +86,7 @@ def _resolution_config(db: Session) -> dict:
         "available": runtime_config.available(),
         "stats": engine.resolution_stats(db),
         "refresh_seconds": runtime_config.effective_refresh_seconds(),
-        "refreshing": services.is_refreshing(),
+        "refreshing": is_refreshing(),
         "min_trades_to_learn": settings.min_trades_to_learn,
     }
 
@@ -102,5 +102,5 @@ async def put_resolutions(body: ResolutionUpdate, db: Session = Depends(get_db))
         runtime_config.save(db, main=body.main, trading=body.trading)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    services.schedule_refresh()  # descarga las velas de las resoluciones nuevas
+    schedule_refresh()  # descarga las velas de las resoluciones nuevas
     return _resolution_config(db)

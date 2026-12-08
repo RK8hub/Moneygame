@@ -2,28 +2,36 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   addInstrument,
   fetchAccount,
-  fetchInstrument,
   fetchInstruments,
   refreshData,
   removeInstrument,
 } from "./api";
 import { AccountBar } from "./components/AccountBar";
+import { AnalysisRail } from "./components/AnalysisRail";
+import { Icon } from "./components/Icon";
 import { InstrumentDetail } from "./components/InstrumentDetail";
 import { InstrumentList } from "./components/InstrumentList";
 import { SearchBox } from "./components/SearchBox";
-import type { Account, InstrumentDetail as Detail, InstrumentSummary } from "./types";
+import { useLiveDetail } from "./hooks/useLiveDetail";
+import type { Account, InstrumentSummary } from "./types";
 
 export default function App() {
   const [instruments, setInstruments] = useState<InstrumentSummary[]>([]);
   const [account, setAccount] = useState<Account | null>(null);
   const [selectedEpic, setSelectedEpic] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [accountLoading, setAccountLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
+  const {
+    detail,
+    phase,
+    source,
+    lastUpdate,
+    resetKey,
+    reload: reloadDetail,
+  } = useLiveDetail(selectedEpic);
 
   selectedRef.current = selectedEpic;
 
@@ -31,7 +39,9 @@ export default function App() {
     const data = await fetchInstruments(5);
     setInstruments(data);
     if (selectFirst && data.length > 0) {
-      setSelectedEpic((current) => (current && data.some((i) => i.epic === current) ? current : data[0].epic));
+      setSelectedEpic((current) =>
+        current && data.some((i) => i.epic === current) ? current : data[0].epic,
+      );
     }
     return data;
   }, []);
@@ -44,17 +54,6 @@ export default function App() {
       return data;
     } finally {
       setAccountLoading(false);
-    }
-  }, []);
-
-  const loadDetail = useCallback(async (epic: string) => {
-    setDetailLoading(true);
-    try {
-      const data = await fetchInstrument(epic, 8);
-      setDetail(data);
-      return data;
-    } finally {
-      setDetailLoading(false);
     }
   }, []);
 
@@ -88,28 +87,6 @@ export default function App() {
   }, [loadAccount]);
 
   useEffect(() => {
-    if (!selectedEpic) {
-      setDetail(null);
-      return;
-    }
-    let active = true;
-    setDetailLoading(true);
-    (async () => {
-      try {
-        const data = await fetchInstrument(selectedEpic, 8);
-        if (active) setDetail(data);
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (active) setDetailLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [selectedEpic]);
-
-  useEffect(() => {
     const id = setInterval(() => {
       loadInstruments(false).catch(() => undefined);
       loadAccount().catch(() => undefined);
@@ -125,7 +102,7 @@ export default function App() {
       await loadInstruments(true);
       await loadAccount();
       if (selectedRef.current) {
-        await loadDetail(selectedRef.current);
+        await reloadDetail();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -150,7 +127,6 @@ export default function App() {
       if (selectedRef.current === epic) {
         const next = data[0]?.epic ?? null;
         setSelectedEpic(next);
-        if (!next) setDetail(null);
       }
       loadAccount().catch(() => undefined);
     } catch (err) {
@@ -159,39 +135,59 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-full flex-col bg-slate-950">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-6 py-3">
-        <div>
-          <h1 className="text-lg font-bold text-slate-100">
-            Moneygame <span className="text-slate-500">· watchlist · banderas · noticias</span>
-          </h1>
-          <p className="text-xs text-slate-500">
-            Watchlist dinámica · últimas banderas · predicción determinista
-          </p>
+    <div className="flex h-full flex-col bg-[#0a0e13] text-slate-200">
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[#202936] bg-[#0d1219] px-3 sm:px-4">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <div className="relative flex h-8 w-8 items-center justify-center rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+            <Icon name="candles" size={18} />
+            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[#0d1219]" />
+          </div>
+          <div className="leading-none">
+            <p className="text-[13px] font-semibold tracking-[0.14em] text-slate-100">MONEYGAME</p>
+            <p className="mt-1 hidden text-[10px] uppercase tracking-[0.18em] text-slate-500 sm:block">
+              Trading terminal
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+
+        <div className="ml-2 hidden h-5 w-px bg-[#202936] sm:block" />
+        <div className="hidden items-center gap-1.5 rounded-md border border-[#202936] bg-[#10161f] px-2 py-1 text-[11px] text-slate-400 sm:flex">
+          <Icon name="trend" size={13} className="text-emerald-400" />
+          Análisis de banderas
+        </div>
+
+        <div className="ml-auto flex min-w-0 items-center gap-2">
           <AccountBar account={account} loading={accountLoading} />
-          {error && (
-            <span className="max-w-xs truncate text-xs text-rose-400" title={error}>
-              {error}
-            </span>
-          )}
           <button
             onClick={handleRefresh}
             disabled={refreshing}
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/50 hover:bg-emerald-500/15 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {refreshing ? "Actualizando…" : "Actualizar"}
+            <Icon name="refresh" size={14} className={refreshing ? "animate-spin" : ""} />
+            <span className="hidden sm:inline">{refreshing ? "Actualizando…" : "Actualizar"}</span>
           </button>
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[320px_1fr]">
-        <aside className="flex min-h-0 flex-col border-b border-slate-800 md:border-b-0 md:border-r">
+      {error && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/10 px-4 py-1.5 text-[11px] text-rose-300">
+          <Icon name="x" size={12} className="shrink-0" />
+          <span className="truncate" title={error}>
+            {error}
+          </span>
+        </div>
+      )}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)_310px] lg:overflow-hidden xl:grid-cols-[280px_minmax(0,1fr)_340px]">
+        <aside className="flex min-h-[360px] flex-col border-b border-[#202936] bg-[#0d1219] md:min-h-0 md:border-b-0 md:border-r">
           <SearchBox watchedEpics={instruments.map((i) => i.epic)} onAdd={handleAdd} />
           <div className="min-h-0 flex-1">
             {loading ? (
-              <p className="p-4 text-sm text-slate-500">Cargando instrumentos…</p>
+              <div className="space-y-2 p-3">
+                {[0, 1, 2, 3].map((item) => (
+                  <div key={item} className="h-14 animate-pulse rounded-md bg-[#131a23]" />
+                ))}
+              </div>
             ) : (
               <InstrumentList
                 instruments={instruments}
@@ -203,15 +199,41 @@ export default function App() {
           </div>
         </aside>
 
-        <main className="min-h-0">
-          {detailLoading && !detail ? (
-            <p className="p-6 text-sm text-slate-500">Cargando análisis…</p>
+        <main className="min-h-[560px] min-w-0 bg-[#0a0e13] lg:min-h-0">
+          {selectedEpic && !detail ? (
+            <div className="flex h-full min-h-[420px] items-center justify-center">
+              <div className="flex items-center gap-2 text-sm text-slate-500">
+                <Icon name="pulse" size={16} className="animate-pulse text-emerald-400" />
+                Cargando análisis…
+              </div>
+            </div>
           ) : detail ? (
-            <InstrumentDetail detail={detail} />
+            <InstrumentDetail detail={detail} live={{ phase, source, lastUpdate, resetKey }} />
           ) : (
-            <p className="p-6 text-sm text-slate-500">Busca un instrumento para empezar.</p>
+            <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#243041] bg-[#10161f] text-slate-500">
+                <Icon name="search" size={22} />
+              </div>
+              <p className="mt-3 text-sm font-medium text-slate-300">
+                Busca un instrumento para empezar
+              </p>
+              <p className="mt-1 max-w-xs text-xs text-slate-500">
+                Usa el buscador de la watchlist para añadir acciones, índices, cripto o materias
+                primas.
+              </p>
+            </div>
           )}
         </main>
+
+        <aside className="min-h-0 border-t border-[#202936] bg-[#0d1219] md:col-span-2 lg:col-span-1 lg:border-l lg:border-t-0">
+          {detail ? (
+            <AnalysisRail detail={detail} live={{ phase, source, lastUpdate }} />
+          ) : (
+            <div className="flex h-full min-h-[240px] items-center justify-center p-6 text-center text-xs text-slate-500">
+              La predicción, banderas y noticias aparecerán aquí.
+            </div>
+          )}
+        </aside>
       </div>
     </div>
   );

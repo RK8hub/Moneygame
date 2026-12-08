@@ -63,6 +63,19 @@ class BaseCapitalClient:
     async def get_candles(self, epic: str, resolution: str, max_bars: int) -> list[Candle]:
         raise NotImplementedError
 
+    async def get_latest_candles(self, epic: str, resolution: str, max_bars: int = 2) -> list[Candle]:
+        return await self.get_candles(epic, resolution, max_bars)
+
+    async def get_quotes(self, epics: list[str]) -> dict[str, dict[str, Any]]:
+        return {}
+
+    async def ensure_session(self, force: bool = False) -> None:
+        return None
+
+    @property
+    def session_tokens(self) -> dict[str, str | None]:
+        return {"cst": None, "securityToken": None}
+
     async def get_sentiment(self, epics: list[str]) -> dict[str, float]:
         return {}
 
@@ -220,6 +233,14 @@ class MockCapitalClient(BaseCapitalClient):
     async def get_candles(self, epic: str, resolution: str, max_bars: int) -> list[Candle]:
         return _generate_mock_candles(epic, resolution, max_bars)
 
+    async def get_quotes(self, epics: list[str]) -> dict[str, dict[str, Any]]:
+        quotes: dict[str, dict[str, Any]] = {}
+        for epic in epics:
+            market = await self.get_market(epic)
+            if market is not None:
+                quotes[epic] = market
+        return quotes
+
     async def get_sentiment(self, epics: list[str]) -> dict[str, float]:
         out: dict[str, float] = {}
         for epic in epics:
@@ -307,6 +328,7 @@ class CapitalClient(BaseCapitalClient):
         self.cst: str | None = None
         self.security_token: str | None = None
         self.account_id: str | None = None
+        self.last_auth_at: float = 0.0
         self._http = httpx.AsyncClient(timeout=settings.capital_timeout_seconds)
 
     def _headers(self) -> dict[str, str]:
@@ -343,6 +365,7 @@ class CapitalClient(BaseCapitalClient):
             if last.status_code == 200:
                 self.cst = last.headers.get("CST")
                 self.security_token = last.headers.get("X-SECURITY-TOKEN")
+                self.last_auth_at = time.time()
                 return
             if last.status_code != 429:
                 break
@@ -352,6 +375,14 @@ class CapitalClient(BaseCapitalClient):
         raise CapitalError(
             f"Autenticacion fallida ({last.status_code}): {last.text[:200]}"
         )
+
+    async def ensure_session(self, force: bool = False) -> None:
+        if force or not self.cst or not self.security_token:
+            await self._authenticate()
+
+    @property
+    def session_tokens(self) -> dict[str, str | None]:
+        return {"cst": self.cst, "securityToken": self.security_token}
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         if not self.cst:
@@ -514,6 +545,18 @@ class CapitalClient(BaseCapitalClient):
                     seen.add(item["epic"])
                     results.append(item)
         return results
+
+    async def get_quotes(self, epics: list[str]) -> dict[str, dict[str, Any]]:
+        if not epics:
+            return {}
+        data = await self._request(
+            "GET", "/api/v1/markets", params={"epics": ",".join(epics)}
+        )
+        details = data.get("marketDetails") or []
+        parsed = self._parse_market_details(details)
+        if not parsed:
+            parsed = self._parse_markets_flat(data.get("markets") or [])
+        return {item["epic"]: item for item in parsed if item.get("epic")}
 
     async def get_candles(self, epic: str, resolution: str, max_bars: int) -> list[Candle]:
         data = await self._request(

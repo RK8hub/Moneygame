@@ -102,8 +102,11 @@ def detect_flags(
             candle = candles[k]
 
             # Breakout is evaluated against the *previous* flag channel.
+            # Live OHLC frames do not include volume; treat it as unknown
+            # instead of blocking a valid breakout until REST reconciles it.
             if flag_end is not None:
-                volume_ok = float(candle["volume"]) >= 0.6 * avg_vol
+                volume = float(candle.get("volume") or 0.0)
+                volume_ok = volume <= 0 or volume >= 0.6 * avg_vol
                 if direction == "bull" and float(candle["close"]) > seg_hi and volume_ok:
                     breakout = k
                     break

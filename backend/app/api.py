@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import asyncio
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from .capital.client import CapitalError, get_capital_client
@@ -25,6 +29,7 @@ from .services import (
 )
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger("moneygame.api")
 
 
 def get_db():
@@ -35,8 +40,13 @@ def get_db():
         db.close()
 
 
+def _live(request: Request):
+    return getattr(request.app.state, "live", None)
+
+
 @router.get("/health")
-def health(db: Session = Depends(get_db)) -> dict:
+def health(request: Request, db: Session = Depends(get_db)) -> dict:
+    live = _live(request)
     return {
         "status": "ok",
         "data_source": settings.data_source,
@@ -46,7 +56,16 @@ def health(db: Session = Depends(get_db)) -> dict:
         "capital_credentials_complete": settings.capital_credentials_complete,
         "watchlist_count": db.query(Instrument).filter_by(active=True).count(),
         "refresh": refresh_state,
+        "live": live.status() if live is not None else None,
     }
+
+
+@router.get("/live/status")
+def live_status(request: Request) -> dict:
+    live = _live(request)
+    if live is None:
+        return {"enabled": False, "started": False, "source": "offline"}
+    return live.status()
 
 
 @router.get("/account", response_model=AccountOut)
@@ -88,6 +107,7 @@ def list_instruments(
 @router.post("/instruments", response_model=InstrumentSummary)
 async def create_instrument(
     body: InstrumentCreate,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> InstrumentSummary:
     epic = body.epic.strip().upper()
@@ -97,27 +117,44 @@ async def create_instrument(
         if active_count >= settings.max_watchlist:
             raise HTTPException(status_code=400, detail="Watchlist llena")
     try:
-        return await add_instrument(db, epic)
+        summary = await add_instrument(db, epic)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except CapitalError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    live = _live(request)
+    if live is not None:
+        await live.on_instrument_added(epic)
+    return summary
 
 
 @router.delete("/instruments/{epic}")
-def delete_instrument(epic: str, db: Session = Depends(get_db)) -> dict:
+async def delete_instrument(
+    epic: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    epic = epic.strip().upper()
     if not remove_instrument(db, epic):
         raise HTTPException(status_code=404, detail=f"Instrumento '{epic}' no encontrado")
+    live = _live(request)
+    if live is not None:
+        await live.on_instrument_removed(epic)
     return {"removed": True}
 
 
 @router.get("/instruments/{epic}", response_model=InstrumentDetail)
-def instrument_detail(
+async def instrument_detail(
     epic: str,
+    request: Request,
     lookback: int | None = Query(default=None, ge=1, le=20),
     db: Session = Depends(get_db),
 ) -> InstrumentDetail:
-    detail = get_instrument_detail(db, epic.upper(), lookback)
+    live = _live(request)
+    if live is not None and settings.live_enabled:
+        detail = await live.snapshot(epic.upper(), lookback)
+    else:
+        detail = get_instrument_detail(db, epic.upper(), lookback)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Instrumento '{epic}' no encontrado")
     return detail
@@ -140,3 +177,101 @@ async def refresh(
     except CapitalError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return RefreshResult(**result)
+
+
+async def _live_sender(websocket: WebSocket, outbox: asyncio.Queue[Any]) -> None:
+    while True:
+        message = await outbox.get()
+        await websocket.send_json(message)
+
+
+@router.websocket("/live")
+async def live_socket(websocket: WebSocket) -> None:
+    """Focused-instrument live stream for the dashboard."""
+    await websocket.accept()
+    live = getattr(websocket.app.state, "live", None)
+    if live is None or not settings.live_enabled:
+        await websocket.send_json(
+            {
+                "type": "status",
+                "connected": False,
+                "source": "offline",
+                "message": "Live desactivado",
+            }
+        )
+        await websocket.close()
+        return
+
+    outbox: asyncio.Queue[Any] = asyncio.Queue(maxsize=50)
+    sender = asyncio.create_task(_live_sender(websocket, outbox), name="moneygame-live-sender")
+    epic: str | None = None
+    try:
+        while True:
+            message = await websocket.receive_json()
+            message_type = message.get("type")
+
+            if message_type == "subscribe":
+                new_epic = str(message.get("epic") or "").strip().upper()
+                if not new_epic:
+                    continue
+                if epic is not None:
+                    live.remove_listener(epic, outbox)
+                    await live.deactivate(epic)
+                activated = await live.activate(new_epic)
+                if not activated:
+                    epic = None
+                    await outbox.put(
+                        {
+                            "type": "status",
+                            "epic": new_epic,
+                            "connected": False,
+                            "source": "offline",
+                            "message": "Instrumento no encontrado",
+                        }
+                    )
+                    continue
+                epic = new_epic
+                live.add_listener(epic, outbox)
+                snapshot = await live.snapshot(epic)
+                if snapshot is not None:
+                    await outbox.put(
+                        {
+                            "type": "snapshot",
+                            "epic": epic,
+                            "detail": snapshot,
+                            "live": snapshot.get("live"),
+                        }
+                    )
+                await outbox.put(
+                    {
+                        "type": "status",
+                        "epic": epic,
+                        "connected": live.status()["connected"],
+                        "source": live.status()["source"],
+                    }
+                )
+
+            elif message_type == "unsubscribe":
+                target = str(message.get("epic") or epic or "").strip().upper()
+                if target:
+                    live.remove_listener(target, outbox)
+                    await live.deactivate(target)
+                    if target == epic:
+                        epic = None
+
+            elif message_type == "ping":
+                await outbox.put({"type": "pong"})
+
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("Error en WebSocket live")
+    finally:
+        if epic is not None:
+            live.remove_listener(epic, outbox)
+            await live.deactivate(epic)
+        sender.cancel()
+        try:
+            await sender
+        except asyncio.CancelledError:
+            pass

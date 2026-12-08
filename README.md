@@ -1,6 +1,6 @@
 # Moneygame
 
-Analizador de instrumentos (acciones, ETFs, índices, cripto, divisas y materias primas) que detecta **banderas chartistas** (bull/bear flag) en velas de 15m y diarias, cruza el resultado con noticias recientes y genera una **predicción determinista** de la próxima bandera. Incluye búsqueda de instrumentos, watchlist dinámica, balance de la cuenta de Capital.com, API REST (pensada para agentes) y una interfaz React.
+Analizador de instrumentos (acciones, ETFs, índices, cripto, divisas y materias primas) que detecta **banderas chartistas** (bull/bear flag) en velas de 15m y diarias, cruza el resultado con noticias recientes y genera una **predicción determinista** de la próxima bandera. Incluye búsqueda de instrumentos, watchlist dinámica, balance de la cuenta de Capital.com, **actualización en tiempo real** del instrumento seleccionado, API REST (pensada para agentes) y una interfaz React.
 
 ## Qué hace
 
@@ -10,6 +10,7 @@ Analizador de instrumentos (acciones, ETFs, índices, cripto, divisas y materias
 4. Predice la siguiente bandera combinando: bandera en formación, secuencia/momentum, sentimiento y acuerdo con la tendencia diaria.
 5. Muestra balance, disponible y P/L de la cuenta de Capital.com.
 6. Expone todo por REST y lo visualiza en un dashboard (buscador, watchlist, chart con marcadores, banderas, noticias y predicción).
+7. Mantiene el gráfico, las banderas y la probabilidad del instrumento seleccionado al día mediante WebSocket (con fallback REST).
 
 La predicción es **determinista** (misma entrada → misma salida). No usa LLM en el núcleo.
 
@@ -19,23 +20,26 @@ La predicción es **determinista** (misma entrada → misma salida). No usa LLM 
 backend/                         frontend/
 ├── app/                         ├── src/
 │   ├── main.py   FastAPI        │   ├── App.tsx
-│   ├── api.py    REST routes    │   ├── api.ts
+│   ├── api.py    REST + WS      │   ├── api.ts
 │   ├── services.py  orquestación│   ├── types.ts
-│   ├── scheduler.py auto-refresh│   └── components/
-│   ├── db.py     SQLite models  │       ├── AccountBar.tsx
-│   ├── schemas.py               │       ├── SearchBox.tsx
-│   ├── config.py                │       ├── InstrumentList.tsx
-│   ├── analysis/                │       ├── InstrumentDetail.tsx
-│   │   ├── flags.py             │       ├── CandleChart.tsx
-│   │   ├── predictor.py         │       ├── FlagBadge.tsx
-│   │   └── indicators.py        │       ├── PredictionCard.tsx
-│   ├── capital/client.py        │       └── NewsList.tsx
-│   └── news/provider.py         └── vite.config.ts (proxy /api → :8000)
+│   ├── scheduler.py auto-refresh│   ├── hooks/
+│   ├── live.py   motor en vivo  │   │   └── useLiveDetail.ts
+│   ├── db.py     SQLite models  │   └── components/
+│   ├── schemas.py               │       ├── AccountBar.tsx
+│   ├── config.py                │       ├── SearchBox.tsx
+│   ├── analysis/                │       ├── InstrumentList.tsx
+│   │   ├── flags.py             │       ├── InstrumentDetail.tsx
+│   │   ├── predictor.py         │       ├── CandleChart.tsx
+│   │   └── indicators.py        │       ├── FlagBadge.tsx
+│   ├── capital/                 │       ├── PredictionCard.tsx
+│   │   ├── client.py            │       └── NewsList.tsx
+│   │   └── stream.py  WS        └── vite.config.ts (proxy /api + WS → :8000)
+│   └── news/provider.py
 ├── tests/
 └── data/moneygame.db  (se crea al arrancar)
 ```
 
-Flujo: `POST /api/instruments` (o el scheduler sobre la watchlist) → cliente Capital (o mock) + proveedor de noticias → detector de banderas → predictor → SQLite. El frontend consume `GET /api/account`, `GET /api/markets/search`, `GET /api/instruments` y `GET /api/instruments/{epic}`.
+Flujo: `POST /api/instruments` (o el scheduler sobre la watchlist) → cliente Capital (o mock) + proveedor de noticias → detector de banderas → predictor → SQLite. El frontend consume `GET /api/account`, `GET /api/markets/search`, `GET /api/instruments` y `GET /api/instruments/{epic}`; para el instrumento abierto mantiene `WS /api/live` (con fallback a REST).
 
 ## Requisitos
 
@@ -78,6 +82,8 @@ Por defecto usa datos **mock** deterministas; no necesitas credenciales. La watc
 | POST | `/api/instruments` | Agrega un instrumento a la watchlist (`{"epic":"AAPL"}`) y lo analiza |
 | DELETE | `/api/instruments/{epic}` | Quita un instrumento de la watchlist |
 | GET | `/api/instruments/{epic}?lookback=8` | Detalle: velas 15m/diarias, banderas, noticias, predicción |
+| GET | `/api/live/status` | Estado del motor en vivo (fuente, conexión, instrumentos enfocados) |
+| WS | `/api/live` | Suscripción al instrumento abierto (`subscribe`/`unsubscribe`/`ping`) |
 | POST | `/api/refresh?epic=AAPL` | Re-descarga datos y recalcula banderas + predicciones (sin `epic`: toda la watchlist) |
 
 Ejemplo para un agente:
@@ -98,6 +104,7 @@ Copia `backend/.env.example` a `backend/.env`:
 | `CAPITAL_IDENTIFIER` | — | Email/login de la cuenta (obligatorio) |
 | `CAPITAL_API_KEY_PASSWORD` | — | Contraseña de la API key (obligatorio) |
 | `CAPITAL_TIMEOUT_SECONDS` | 30 | Timeout HTTP contra Capital.com |
+| `CAPITAL_STREAMING_URL` | vacío | Override del endpoint WebSocket de Capital.com |
 | `SEARCH_LIMIT` | 10 | Resultados por defecto del buscador (máx. 25) |
 | `MAX_WATCHLIST` | 25 | Máximo de instrumentos en la watchlist |
 | `UNIVERSE` | vacío | Legacy; la watchlist se gestiona desde el buscador/API |
@@ -108,6 +115,17 @@ Copia `backend/.env.example` a `backend/.env`:
 | `AUTO_REFRESH` | `true` | Activa el refresco en segundo plano |
 | `REFRESH_INTERVAL_SECONDS` | 300 | Intervalo mínimo entre refrescos (mín. 30s) |
 | `STARTUP_REFRESH` | `true` | Refresca al arrancar aunque haya datos |
+| `LIVE_ENABLED` | `true` | Activa el motor en tiempo real |
+| `LIVE_SOURCE` | `auto` | `auto` (WS + fallback), `stream` (solo WS) o `poll` (solo REST) |
+| `LIVE_PRICE_TYPE` | `bid` | Precio usado para las velas live |
+| `LIVE_PUSH_SECONDS` | 0.5 | Frecuencia de envío a clientes WebSocket |
+| `LIVE_ANALYSIS_SECONDS` | 1 | Recalculo mínimo de banderas/predicción |
+| `LIVE_PERSIST_SECONDS` | 15 | Persistencia periódica en SQLite (además del cierre de vela) |
+| `LIVE_RECONCILE_SECONDS` | 30 | Reconciliación REST de velas recientes |
+| `LIVE_HEARTBEAT_SECONDS` | 240 | Ping/renovación de sesión del stream |
+| `LIVE_RECONNECT_MAX_SECONDS` | 60 | Backoff máximo de reconexión |
+| `LIVE_FOCUS_GRACE_SECONDS` | 30 | Gracia antes de desuscribir un instrumento |
+| `LIVE_POLL_SECONDS` | 5 | Polling REST cuando el stream no está disponible |
 | `CORS_ORIGINS` | localhost:5173 | Orígenes permitidos |
 
 Capital.com exige **las tres** credenciales (`CAPITAL_API_KEY`, `CAPITAL_IDENTIFIER` y `CAPITAL_API_KEY_PASSWORD`). Si falta alguna, el backend no cae a mock: registra el error y `/api/refresh` responde `502`.
@@ -117,6 +135,18 @@ Capital.com exige **las tres** credenciales (`CAPITAL_API_KEY`, `CAPITAL_IDENTIF
 Con `AUTO_REFRESH=true`, la app lanza una tarea en segundo plano (`backend/app/scheduler.py`) que cada `REFRESH_INTERVAL_SECONDS` vuelve a descargar velas/noticias de la watchlist, detecta banderas y recalcula la predicción. Los refrescos están serializados con un lock, así que el botón «Actualizar», el alta de instrumentos y el scheduler nunca se pisan. Si la watchlist está vacía, el ciclo es un no-op. El estado del último refresco se expone en `GET /api/health` (`refresh.last_started_at`, `refresh.last_finished_at`, `refresh.last_error`, `refresh.last_counts`).
 
 Al cambiar `DATA_SOURCE` (por ejemplo de `mock` a `capital`), la app limpia los datos antiguos para no mezclar datos sintéticos con reales (`reset_for_data_source` en `backend/app/db.py`).
+
+### Tiempo real
+
+Con `LIVE_ENABLED=true`, `backend/app/live.py` mantiene en memoria solo el instrumento abierto en el dashboard:
+
+- Capital.com WebSocket (`backend/app/capital/stream.py`) para quotes y velas; si falla, `LIVE_SOURCE=auto` activa polling REST cada `LIVE_POLL_SECONDS`.
+- Las quotes actualizan la vela de 15m en curso (close/high/low), así el gráfico se mueve intra-vela.
+- Banderas y predicción se recalculan como máximo cada `LIVE_ANALYSIS_SECONDS`.
+- Se persiste en SQLite cada `LIVE_PERSIST_SECONDS` y al cerrar vela, no en cada tick.
+- `WS /api/live` acepta `{"type":"subscribe","epic":"BTCUSD"}`, `{"type":"unsubscribe","epic":"BTCUSD"}` y `{"type":"ping"}`; el servidor envía `snapshot`, `update`, `status` y `pong`.
+
+Capital.com usa el endpoint de streaming de producción también para la cuenta demo; si tu entorno necesita otro host, define `CAPITAL_STREAMING_URL` (por defecto `wss://api-streaming-capital.backend-capital.com/connect`). El frontend reconecta solo y usa `GET /api/instruments/{epic}` como respaldo.
 
 ## Detección de banderas
 
@@ -143,10 +173,11 @@ En `backend/app/analysis/predictor.py`:
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-Cubren el detector (serie sintética conocida + generador mock), el predictor (determinismo y coherencia de dirección) y el cliente Capital/mock (parseo de mercados, cuentas y búsqueda).
+Cubren el detector (serie sintética conocida + generador mock), el predictor (determinismo y coherencia de dirección), el cliente Capital/mock (parseo de mercados, cuentas y búsqueda) y el motor live (merge de velas/quotes, IDs estables y parseo de frames WebSocket).
 
 ## Notas y siguientes pasos
 
 - `DATA_SOURCE=capital` usa la API demo de Capital.com (auth CST/X-SECURITY-TOKEN, refresh y reintentos); revisa las credenciales en `.env`.
+- El stream de Capital.com comparte sesión con REST; si aparece `429`, el motor sigue con polling y reintenta la conexión con backoff.
 - `reference/` contiene clones de repos externos usados solo para estudio (no se versionan).
 - Próximas fases previstas: adaptador MCP sobre la API REST, noticias con `browser-use` local y una capa LLM opcional para interpretar noticias, manteniendo el núcleo determinista.

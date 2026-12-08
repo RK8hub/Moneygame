@@ -2,6 +2,13 @@
 
 :root {
   color-scheme: dark;
+  font-synthesis: none;
+  --bg: #0a0e13;
+  --panel: #0d1219;
+  --panel-raised: #111822;
+  --border: #202936;
+  --text: #e2e8f0;
+  --muted: #7d8b9f;
 }
 
 html,
@@ -12,7 +19,44 @@ body,
 
 body {
   margin: 0;
-  background-color: #020617;
-  color: #e2e8f0;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3546 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #26303e;
+  border: 2px solid var(--bg);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #344256;
+}
+
+::selection {
+  background: rgba(16, 185, 129, 0.25);
+  color: #f8fafc;
 }

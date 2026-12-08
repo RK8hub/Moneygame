@@ -90,6 +90,24 @@ def _average_sentiment(news: list[dict]) -> float:
     return round(sum(float(item.get("sentiment", 0.0)) for item in news) / len(news), 4)
 
 
+def analyze_candles(
+    candles_15m: list[dict],
+    candles_daily: list[dict],
+    sentiment: float,
+    lookback: int | None = None,
+) -> tuple[list[dict], list[dict], dict]:
+    """Detect flags and predict the next one for an already-loaded series."""
+    flags_15m = detect_flags(candles_15m, settings.flags_resolution)
+    flags_daily = detect_flags(candles_daily, settings.daily_resolution)
+    prediction = predict_next_flag(
+        flags_15m,
+        flags_daily,
+        sentiment,
+        lookback or settings.flags_lookback,
+    )
+    return flags_15m, flags_daily, prediction
+
+
 async def refresh_instrument(
     db: Session,
     instrument: Instrument,

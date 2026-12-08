@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api import router
 from .config import settings
 from .db import Instrument, SessionLocal, init_db, reset_for_data_source
+from .live import LiveEngine
 from .scheduler import start_auto_refresh, stop_auto_refresh
 from .services import refresh_all
 
@@ -36,11 +37,16 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
+    live = LiveEngine()
+    app.state.live = live
+    await live.start()
+
     start_auto_refresh()
     try:
         yield
     finally:
         await stop_auto_refresh()
+        await live.stop()
 
 
 app = FastAPI(title="Moneygame API", version="0.1.0", lifespan=lifespan)

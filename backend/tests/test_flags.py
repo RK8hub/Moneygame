@@ -71,3 +71,12 @@ def test_flags_are_ordered_and_well_formed():
 def test_too_few_candles_returns_empty():
     candles = [candle(i, 100, 100.2, 99.8, 100, 1_000) for i in range(5)]
     assert detect_flags(candles, "MINUTE_15") == []
+
+
+def test_unknown_live_volume_does_not_block_breakout():
+    series = build_bull_flag_series()
+    for item in series:
+        item["volume"] = 0
+
+    flags = detect_flags(series, "MINUTE_15")
+    assert any(f["direction"] == "bull" and f["status"] == "completed" for f in flags)

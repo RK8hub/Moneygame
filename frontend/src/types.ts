@@ -95,3 +95,48 @@ export interface MarketSearchResult {
   high?: number;
   low?: number;
 }
+
+export interface LiveMeta {
+  connected: boolean;
+  source: string;
+  last_update: number;
+}
+
+export interface LiveSnapshot {
+  type: "snapshot";
+  epic: string;
+  detail: InstrumentDetail;
+  live?: LiveMeta;
+}
+
+export interface LiveUpdate {
+  type: "update";
+  epic: string;
+  last_price: number | null;
+  change_pct: number | null;
+  bid: number | null;
+  offer: number | null;
+  candle_15m: Candle | null;
+  candle_daily: Candle | null;
+  flags: Flag[];
+  prediction: Prediction | null;
+  sentiment: number;
+  last_update: number;
+  source: string;
+}
+
+export interface LiveStatusMessage {
+  type: "status";
+  epic?: string;
+  connected: boolean;
+  source: string;
+  message?: string;
+}
+
+export type LiveMessage =
+  | LiveSnapshot
+  | LiveUpdate
+  | LiveStatusMessage
+  | { type: "pong" };
+
+export type LivePhase = "connecting" | "live" | "polling" | "offline";

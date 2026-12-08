@@ -51,3 +51,10 @@ export function removeInstrument(epic: string): Promise<{ removed: boolean }> {
     method: "DELETE",
   });
 }
+
+export function liveUrl(): string {
+  const configured = import.meta.env.VITE_LIVE_URL as string | undefined;
+  if (configured) return configured;
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/live`;
+}

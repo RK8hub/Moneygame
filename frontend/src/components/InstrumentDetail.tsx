@@ -1,11 +1,42 @@
 import type { InstrumentDetail as Detail } from "../types";
-import { fmtPct, fmtPrice, sentimentLabel } from "../format";
+import { fmtPct, fmtPrice, fmtTime, sentimentLabel } from "../format";
 import { CandleChart } from "./CandleChart";
-import { FlagBadge } from "./FlagBadge";
-import { NewsList } from "./NewsList";
-import { PredictionCard } from "./PredictionCard";
+import { Icon } from "./Icon";
 
-export function InstrumentDetail({ detail }: { detail: Detail }) {
+interface LiveInfo {
+  phase: string;
+  source: string | null;
+  lastUpdate: number | null;
+  resetKey: number;
+}
+
+function liveLabel(live?: LiveInfo): { text: string; className: string } {
+  if (!live || live.phase === "offline") {
+    return { text: "SIN LIVE", className: "border-slate-600/40 bg-slate-500/10 text-slate-400" };
+  }
+  if (live.phase === "live") {
+    if (live.source === "mock") {
+      return { text: "SIMULADO", className: "border-sky-500/30 bg-sky-500/10 text-sky-300" };
+    }
+    return {
+      text: "EN VIVO",
+      className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+    };
+  }
+  if (live.phase === "polling") {
+    return { text: "POLLING", className: "border-amber-500/30 bg-amber-500/10 text-amber-300" };
+  }
+  return { text: "CONECTANDO", className: "border-sky-500/30 bg-sky-500/10 text-sky-300" };
+}
+
+function sourceLabel(source: string | null): string {
+  if (source === "stream") return "Capital.com · WebSocket";
+  if (source === "poll") return "Capital.com · REST";
+  if (source === "mock") return "Datos simulados";
+  return "Sin conexión";
+}
+
+export function InstrumentDetail({ detail, live }: { detail: Detail; live?: LiveInfo }) {
   const changeColor =
     detail.change_pct == null
       ? "text-slate-400"
@@ -13,65 +44,129 @@ export function InstrumentDetail({ detail }: { detail: Detail }) {
         ? "text-emerald-400"
         : "text-rose-400";
 
-  const recentFlags = [...detail.flags].reverse();
+  const badge = liveLabel(live);
+  const lastCandle = detail.candles_15m[detail.candles_15m.length - 1] ?? null;
+  const activeFlags = detail.flags.filter((flag) => flag.status === "forming").length;
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto">
-      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-800 px-6 py-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-slate-100">{detail.symbol}</h1>
-            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-slate-400">
-              {detail.kind}
-            </span>
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 border-b border-[#202936] bg-[#0d1219] px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold tracking-wide text-slate-100">
+                {detail.symbol}
+              </h1>
+              <span className="rounded border border-[#2a3546] bg-[#10161f] px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-slate-500">
+                {detail.kind}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold tracking-wide ${badge.className}`}
+              >
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                {badge.text}
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-slate-500" title={detail.name}>
+              {detail.name}
+            </p>
           </div>
-          <p className="text-sm text-slate-400">{detail.name}</p>
+
+          <div className="flex shrink-0 items-start gap-6 text-right">
+            <div>
+              <p className="text-xl font-semibold tabular-nums text-slate-100">
+                {fmtPrice(detail.last_price)}
+              </p>
+              <p className={`text-[11px] tabular-nums ${changeColor}`}>
+                {fmtPct(detail.change_pct)} <span className="text-slate-600">· 24h</span>
+              </p>
+            </div>
+            <div className="hidden border-l border-[#202936] pl-4 sm:block">
+              <p className="text-[9px] uppercase tracking-[0.12em] text-slate-500">Sentimiento</p>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-300">
+                {sentimentLabel(detail.sentiment)}{" "}
+                <span className="tabular-nums text-slate-500">
+                  ({detail.sentiment.toFixed(2)})
+                </span>
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="text-right">
-          <p className="text-2xl font-semibold text-slate-100">{fmtPrice(detail.last_price)}</p>
-          <p className={`text-sm ${changeColor}`}>{fmtPct(detail.change_pct)} · 24h</p>
-          <p className="text-xs text-slate-500">
-            sentimiento {sentimentLabel(detail.sentiment)} ({detail.sentiment.toFixed(2)})
-          </p>
+
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-slate-500">
+          <span className="flex items-center gap-1">
+            <Icon name="pulse" size={11} className="text-emerald-400" />
+            {sourceLabel(live?.source ?? null)}
+          </span>
+          <span className="flex items-center gap-1">
+            <Icon name="clock" size={11} />
+            {live?.lastUpdate != null ? `Actualizado ${fmtTime(live.lastUpdate)}` : "Sin actualizar"}
+          </span>
+          <span className="flex items-center gap-1">
+            <Icon name="flag" size={11} />
+            {detail.flags.length} banderas · {activeFlags} en formación
+          </span>
         </div>
       </header>
 
-      <div className="grid gap-4 p-6 lg:grid-cols-3">
-        <section className="lg:col-span-2">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-3">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <h2 className="text-sm font-semibold text-slate-300">
-                Velas 15m + banderas detectadas
-              </h2>
-              <span className="text-xs text-slate-500">{detail.candles_15m.length} velas</span>
+      <div className="flex min-h-0 flex-1 flex-col p-3 lg:p-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-[#202936] bg-[#0d1219]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#202936] px-3 py-2">
+            <div className="flex items-center gap-2">
+              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                15m
+              </span>
+              <span className="text-[10px] tabular-nums text-slate-500">
+                {detail.candles_15m.length} velas
+              </span>
+              <span className="h-3 w-px bg-[#202936]" />
+              <span className="flex items-center gap-2 text-[10px] text-slate-500">
+                <span className="flex items-center gap-1">
+                  <Icon name="arrow-up" size={9} className="text-emerald-400" />
+                  Bull
+                </span>
+                <span className="flex items-center gap-1">
+                  <Icon name="arrow-down" size={9} className="text-rose-400" />
+                  Bear
+                </span>
+              </span>
             </div>
-            <CandleChart candles={detail.candles_15m} flags={detail.flags} />
+            <span className="flex items-center gap-1 text-[10px] text-slate-500">
+              <Icon name="candles" size={12} />
+              Velas japonesas
+            </span>
           </div>
 
-          <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-900/40 p-3">
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-300">
-              Últimas banderas ({recentFlags.length})
-            </h2>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {recentFlags.map((flag) => (
-                <FlagBadge key={flag.id} flag={flag} />
-              ))}
-              {recentFlags.length === 0 && (
-                <p className="text-sm text-slate-500">Sin banderas detectadas.</p>
-              )}
-            </div>
+          <div className="min-h-[320px] flex-1 px-1 pb-1">
+            <CandleChart
+              epic={detail.epic}
+              candles={detail.candles_15m}
+              flags={detail.flags}
+              lastCandle={lastCandle}
+              resetKey={live?.resetKey ?? 0}
+            />
           </div>
-        </section>
 
-        <aside className="space-y-4">
-          <PredictionCard prediction={detail.prediction} />
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-3">
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-300">
-              Últimas noticias
-            </h2>
-            <NewsList news={detail.news} />
-          </div>
-        </aside>
+          {lastCandle && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#202936] px-3 py-2 text-[10px] tabular-nums text-slate-500">
+              <span>
+                O <b className="font-medium text-slate-300">{fmtPrice(lastCandle.open)}</b>
+              </span>
+              <span>
+                H <b className="font-medium text-emerald-400">{fmtPrice(lastCandle.high)}</b>
+              </span>
+              <span>
+                L <b className="font-medium text-rose-400">{fmtPrice(lastCandle.low)}</b>
+              </span>
+              <span>
+                C <b className="font-medium text-slate-300">{fmtPrice(lastCandle.close)}</b>
+              </span>
+              <span className="ml-auto hidden sm:inline">
+                Última vela {fmtTime(lastCandle.ts)}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

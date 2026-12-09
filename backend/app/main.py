@@ -13,6 +13,7 @@ from .live import LiveEngine
 from .scheduler import start_auto_refresh, stop_auto_refresh
 from .services import refresh_all
 from .trading import api as trading_api
+from .trading import engine as trading_engine
 from .trading.runtime_config import load as load_runtime_config
 
 logging.basicConfig(level=logging.INFO)
@@ -45,9 +46,11 @@ async def lifespan(app: FastAPI):
     await live.start()
 
     start_auto_refresh()
+    trading_engine.start_auto_trader()
     try:
         yield
     finally:
+        await trading_engine.stop_auto_trader()
         await stop_auto_refresh()
         await live.stop()
 

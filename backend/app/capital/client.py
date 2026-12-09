@@ -88,6 +88,28 @@ class BaseCapitalClient:
     async def get_market(self, epic: str) -> dict[str, Any] | None:
         raise NotImplementedError
 
+    async def get_dealing_rules(self, epic: str) -> dict[str, float]:
+        raise NotImplementedError
+
+    async def list_positions(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def open_position(
+        self,
+        epic: str,
+        direction: str,
+        size: float,
+        stop: float | None = None,
+        target: float | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def close_position(self, deal_id: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def top_up_demo_account(self, amount: float) -> dict[str, Any]:
+        raise NotImplementedError
+
     async def close(self) -> None:
         return None
 
@@ -593,6 +615,153 @@ class CapitalClient(BaseCapitalClient):
             if market_id and total:
                 out[market_id] = round((long_pct - short_pct) / total, 4)
         return out
+
+    async def get_dealing_rules(self, epic: str) -> dict[str, float]:
+        """Tamaño mínimo y paso de la posición según las reglas del mercado."""
+        min_size = 0.1
+        step = 0.1
+        try:
+            data = await self._request("GET", f"/api/v1/markets/{epic}")
+            rules = data.get("dealingRules") or {}
+            min_rule = rules.get("minDealSize") or {}
+            value = _as_float(min_rule.get("value"))
+            if value and value > 0:
+                min_size = value
+                step = value
+        except CapitalError:
+            pass
+        return {"min_size": min_size, "step": step}
+
+    async def list_positions(self) -> list[dict[str, Any]]:
+        """Posiciones abiertas en la cuenta (normalizadas para el motor)."""
+        data = await self._request("GET", "/api/v1/positions")
+        out: list[dict[str, Any]] = []
+        for item in data.get("positions") or []:
+            position = item.get("position") or {}
+            market = item.get("market") or {}
+            deal_id = position.get("dealId")
+            if not deal_id:
+                continue
+            direction_raw = str(position.get("direction") or "").upper()
+            out.append(
+                {
+                    "deal_id": str(deal_id),
+                    "deal_reference": position.get("dealReference"),
+                    "epic": market.get("epic"),
+                    "symbol": market.get("instrumentName") or market.get("epic"),
+                    "direction": "buy" if direction_raw == "BUY" else "sell",
+                    "size": _as_float(position.get("size")) or 0.0,
+                    "level": _as_float(position.get("level")),
+                    "stop": _as_float(position.get("stopLevel")),
+                    "target": _as_float(position.get("profitLevel")),
+                    "upl": _as_float(position.get("upl")),
+                    "currency": position.get("currency") or market.get("currency"),
+                    "created_at": _parse_ts(
+                        position.get("createdDateUTC") or position.get("createdDate")
+                    ),
+                }
+            )
+        return out
+
+    async def confirm_deal(self, deal_reference: str, attempts: int = 5) -> dict[str, Any]:
+        """Capital confirma una orden de forma asíncrona vía dealReference."""
+        last: dict[str, Any] = {}
+        for attempt in range(attempts):
+            try:
+                last = await self._request("GET", f"/api/v1/confirms/{deal_reference}")
+            except CapitalError:
+                if attempt == attempts - 1:
+                    raise
+                await asyncio.sleep(0.4 * (attempt + 1))
+                continue
+            status = str(last.get("dealStatus") or "").upper()
+            if status and status != "PENDING":
+                break
+            await asyncio.sleep(0.4 * (attempt + 1))
+        status = str(last.get("dealStatus") or "").upper()
+        if status and status != "ACCEPTED":
+            reason = last.get("reason") or last.get("dealStatus") or "rechazada"
+            raise CapitalError(f"Orden no aceptada: {reason}")
+        return last
+
+    async def open_position(
+        self,
+        epic: str,
+        direction: str,
+        size: float,
+        stop: float | None = None,
+        target: float | None = None,
+    ) -> dict[str, Any]:
+        """Abre una posición a mercado con stop y objetivo (si se indican)."""
+        started = time.time()
+        body: dict[str, Any] = {
+            "epic": epic,
+            "direction": "BUY" if direction.lower() == "buy" else "SELL",
+            "size": size,
+            "orderType": "MARKET",
+            "guaranteedStop": False,
+            "forceOpen": True,
+        }
+        if stop is not None:
+            body["stopLevel"] = round(float(stop), 6)
+        if target is not None:
+            body["profitLevel"] = round(float(target), 6)
+        created = await self._request("POST", "/api/v1/positions", json=body)
+        reference = created.get("dealReference")
+        if not reference:
+            raise CapitalError("Capital.com no devolvió dealReference al abrir")
+        confirm = await self.confirm_deal(reference)
+        order_deal_id = confirm.get("dealId") or created.get("dealId")
+        # El dealId de la confirmación es el de la orden; para cerrar hay que usar
+        # el dealId de la POSICIÓN (GET /positions). Lo resolvemos listando.
+        deal_id = str(order_deal_id) if order_deal_id else None
+        try:
+            want = "buy" if direction.lower() == "buy" else "sell"
+            positions = await self.list_positions()
+            matches = [
+                p
+                for p in positions
+                if str(p.get("epic") or "").upper() == epic.upper()
+                and p.get("direction") == want
+            ]
+            recent = [p for p in matches if (p.get("created_at") or 0) >= started - 10]
+            pool = recent or matches
+            if pool:
+                best = max(pool, key=lambda p: p.get("created_at") or 0)
+                deal_id = str(best["deal_id"])
+        except CapitalError:
+            pass
+        if not deal_id:
+            raise CapitalError("Capital.com no devolvió dealId tras confirmar")
+        return {
+            "deal_id": deal_id,
+            "deal_reference": reference,
+            "level": _as_float(confirm.get("level")),
+            "size": _as_float(confirm.get("size")) or size,
+            "stop": _as_float(confirm.get("stopLevel")),
+            "target": _as_float(confirm.get("profitLevel")),
+        }
+
+    async def close_position(self, deal_id: str) -> dict[str, Any]:
+        """Cierra por completo una posición abierta y confirma la operación."""
+        created = await self._request("DELETE", f"/api/v1/positions/{deal_id}")
+        reference = created.get("dealReference")
+        if not reference:
+            return {"deal_id": deal_id, "closed": True}
+        confirm = await self.confirm_deal(reference)
+        return {"deal_id": deal_id, "deal_reference": reference, "confirm": confirm}
+
+    async def top_up_demo_account(self, amount: float) -> dict[str, Any]:
+        """Añade fondos ficticios a la cuenta DEMO (endpoint oficial topUp)."""
+        if "demo" not in self.base_url.lower():
+            raise CapitalError("topUp solo está permitido en el endpoint DEMO de Capital.com")
+        amount = round(float(amount), 2)
+        if amount <= 0:
+            raise CapitalError("El importe debe ser mayor que 0")
+        if amount > 100000:
+            raise CapitalError("El importe máximo permitido por Capital.com es 100000")
+        data = await self._request("POST", "/api/v1/accounts/topUp", json={"amount": amount})
+        return {"amount": amount, "result": data}
 
     async def close(self) -> None:
         await self._http.aclose()

@@ -184,3 +184,95 @@ async def test_capital_client_account_normalization(monkeypatch):
     assert info["deposit"] == 100.0
     assert info["profit_loss"] == 5.0
     assert info["status"] == "ENABLED"
+
+
+@pytest.mark.asyncio
+async def test_capital_client_open_position_confirms(monkeypatch):
+    client = CapitalClient()
+    captured = {}
+
+    async def fake_request(method, path, **kwargs):
+        if method == "POST" and path == "/api/v1/positions":
+            captured["body"] = kwargs.get("json")
+            return {"dealReference": "REF1"}
+        if method == "GET" and path == "/api/v1/positions":
+            return {
+                "positions": [
+                    {
+                        "position": {"dealId": "DEAL1", "direction": "BUY", "size": 2.0},
+                        "market": {"epic": "UA.D.AAPL"},
+                    }
+                ]
+            }
+        raise AssertionError(f"llamada inesperada {method} {path}")
+
+    async def fake_confirm(reference, attempts=5):
+        assert reference == "REF1"
+        return {"dealStatus": "ACCEPTED", "dealId": "DEAL1", "level": 101.5, "size": 2.0}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    monkeypatch.setattr(client, "confirm_deal", fake_confirm)
+    result = await client.open_position("UA.D.AAPL", "buy", 2.0, stop=95.0, target=120.0)
+    assert result["deal_id"] == "DEAL1"
+    assert result["level"] == 101.5
+    body = captured["body"]
+    assert body["direction"] == "BUY"
+    assert body["size"] == 2.0
+    assert body["stopLevel"] == 95.0
+    assert body["profitLevel"] == 120.0
+
+
+@pytest.mark.asyncio
+async def test_capital_client_list_positions_normalizes(monkeypatch):
+    client = CapitalClient()
+
+    async def fake_request(method, path, **kwargs):
+        assert path == "/api/v1/positions"
+        return {
+            "positions": [
+                {
+                    "position": {
+                        "dealId": "D1",
+                        "direction": "SELL",
+                        "size": 3,
+                        "level": 50.0,
+                        "stopLevel": 55.0,
+                        "profitLevel": 40.0,
+                        "upl": -2.5,
+                    },
+                    "market": {"epic": "GOLD", "instrumentName": "Gold"},
+                }
+            ]
+        }
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    positions = await client.list_positions()
+    assert positions[0]["deal_id"] == "D1"
+    assert positions[0]["direction"] == "sell"
+    assert positions[0]["size"] == 3.0
+    assert positions[0]["stop"] == 55.0
+    assert positions[0]["target"] == 40.0
+
+
+@pytest.mark.asyncio
+async def test_top_up_demo_only_demo_and_validates(monkeypatch):
+    client = CapitalClient()
+    client.base_url = "https://api-capital.backend-capital.com"
+    with pytest.raises(Exception):
+        await client.top_up_demo_account(100)
+
+    client.base_url = "https://demo-api-capital.backend-capital.com"
+    with pytest.raises(Exception):
+        await client.top_up_demo_account(0)
+    with pytest.raises(Exception):
+        await client.top_up_demo_account(200000)
+
+    async def fake_request(method, path, **kwargs):
+        assert method == "POST"
+        assert path == "/api/v1/accounts/topUp"
+        assert kwargs["json"] == {"amount": 500.0}
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    result = await client.top_up_demo_account(500)
+    assert result["amount"] == 500.0

@@ -50,6 +50,7 @@ class Instrument(Base):
     news: Mapped[list["NewsItem"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
     predictions: Mapped[list["Prediction"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
     trades: Mapped[list["Trade"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    prediction_outcomes: Mapped[list["PredictionOutcome"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
 
 
 class Candle(Base):
@@ -135,6 +136,30 @@ class Prediction(Base):
     )
 
     instrument: Mapped[Instrument] = relationship(back_populates="predictions")
+    prediction_outcomes: Mapped[list["PredictionOutcome"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
+
+
+class PredictionOutcome(Base):
+    """Resultado real de una predicción para aprendizaje determinista."""
+
+    __tablename__ = "prediction_outcomes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    resolution: Mapped[str] = mapped_column(String(24), index=True)
+    predicted_direction: Mapped[str] = mapped_column(String(8))
+    predicted_probability: Mapped[float] = mapped_column(Float)
+    actual_direction: Mapped[str | None] = mapped_column(String(8), nullable=True)  # bull | bear | none
+    correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # True si acertó dirección
+    price_at_prediction: Mapped[float] = mapped_column(Float)
+    price_at_evaluation: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pct_change: Mapped[float | None] = mapped_column(Float, nullable=True)  # cambio % real
+    evaluated_at: Mapped[int] = mapped_column(BigInteger, nullable=True)  # ts unix
+    components_snapshot: Mapped[str] = mapped_column(Text, default="{}")  # JSON de componentes usados
+
+    prediction: Mapped[Prediction] = relationship(back_populates="prediction_outcomes")
+    instrument: Mapped[Instrument] = relationship(back_populates="prediction_outcomes")
 
 
 class Trade(Base):
@@ -211,7 +236,7 @@ def _migrate_trades() -> None:
 
 
 def _wipe_market_data(db: Session) -> None:
-    for model in (Prediction, Flag, NewsItem, Candle, Instrument, Trade):
+    for model in (Prediction, PredictionOutcome, Flag, NewsItem, Candle, Instrument, Trade):
         db.query(model).delete()
 
 

@@ -40,10 +40,12 @@ export function InstrumentDetail({
   detail,
   live,
   resolution: resolutionProp,
+  toggleLive,
 }: {
   detail: Detail;
   live?: LiveInfo;
   resolution?: string;
+  toggleLive?: () => Promise<void>;
 }) {
   const changeColor =
     detail.change_pct == null
@@ -69,12 +71,23 @@ export function InstrumentDetail({
               <span className="rounded border border-[#2a3546] bg-[#10161f] px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-slate-500">
                 {detail.kind}
               </span>
+            <div className="flex items-center gap-1.5">
               <span
                 className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold tracking-wide ${badge.className}`}
               >
                 <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
                 {badge.text}
               </span>
+              <button
+                type="button"
+                onClick={() => toggleLive?.()}
+                disabled={!live}
+                className="flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold tracking-wide transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                title={live ? (live.phase === "offline" ? "Activar en vivo" : "Desactivar en vivo") : "SIN LIVE"}
+              >
+                {live?.phase === "offline" ? "ACTIVAR" : "DETENER"}
+              </button>
+            </div>
             </div>
             <p className="mt-0.5 truncate text-[11px] text-slate-500" title={detail.name}>
               {detail.name}

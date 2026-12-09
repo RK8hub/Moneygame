@@ -39,7 +39,7 @@ from ..capital.client import (
 from ..config import RESOLUTIONS, settings
 from . import learner
 from . import runtime_config
-from ..db import AppMeta, Candle, Flag, Instrument, Prediction, Trade
+from ..db import AppMeta, Candle, Flag, Instrument, Prediction, SessionLocal, Trade
 
 logger = logging.getLogger("moneygame.trading")
 
@@ -50,9 +50,124 @@ class TradingError(Exception):
 
 _trading_lock = asyncio.Lock()
 decisions: deque[dict[str, Any]] = deque(maxlen=60)
-cycle_state: dict[str, Any] = {"last_run_at": None, "last_error": None, "last_result": None}
+cycle_state: dict[str, Any] = {
+    "last_run_at": None,
+    "last_error": None,
+    "last_result": None,
+    "last_duration_ms": None,
+    "running": False,
+    "blocked_reason": None,
+}
 
 PAUSED_KEY = "trading_paused"
+PAPER_ADJUST_KEY = "paper_balance_adjustment"
+
+# --- Supervisión humana (heartbeat obligatorio del frontend) --------------- #
+_last_heartbeat_at: float | None = None
+_next_run_at: float | None = None
+_auto_task: asyncio.Task[None] | None = None
+_shared_client: BaseCapitalClient | None = None
+
+
+def _trading_client() -> BaseCapitalClient:
+    """Reutiliza una única sesión con el broker; evita 429 por autenticarse en cada ciclo."""
+    global _shared_client
+    if _shared_client is None:
+        _shared_client = get_capital_client()
+    return _shared_client
+
+
+async def close_shared_client() -> None:
+    global _shared_client
+    if _shared_client is not None:
+        try:
+            await _shared_client.close()
+        finally:
+            _shared_client = None
+
+
+def record_heartbeat() -> dict[str, Any]:
+    """Registra que el frontend (UI de Trading) está corriendo."""
+    global _last_heartbeat_at
+    _last_heartbeat_at = time.time()
+    if cycle_state.get("blocked_reason") == "sin_supervisor":
+        cycle_state["blocked_reason"] = None
+    return supervisor_status()
+
+
+def supervisor_status() -> dict[str, Any]:
+    now = time.time()
+    ttl = runtime_config.supervisor_ttl_seconds()
+    if _last_heartbeat_at is None:
+        age: float | None = None
+        connected = False
+    else:
+        age = round(now - _last_heartbeat_at, 1)
+        connected = age <= ttl
+    return {
+        "connected": connected,
+        "last_heartbeat_at": int(_last_heartbeat_at) if _last_heartbeat_at else None,
+        "age_seconds": age,
+        "ttl_seconds": ttl,
+        "interval_seconds": runtime_config.trading_interval_seconds(),
+        "next_run_at": int(_next_run_at) if _next_run_at else None,
+        "required": True,
+    }
+
+
+def supervisor_alive() -> bool:
+    return bool(supervisor_status()["connected"])
+
+
+def start_auto_trader() -> None:
+    """Arranca el bucle del bot. Solo opera si hay heartbeat del frontend."""
+    global _auto_task
+    if _auto_task is not None and not _auto_task.done():
+        return
+    _auto_task = asyncio.create_task(_auto_loop(), name="moneygame-auto-trader")
+    logger.info(
+        "Bucle de trading activo (intervalo %ss, requiere supervisión UI)",
+        runtime_config.trading_interval_seconds(),
+    )
+
+
+async def stop_auto_trader() -> None:
+    global _auto_task, _next_run_at
+    _next_run_at = None
+    if _auto_task is None:
+        return
+    _auto_task.cancel()
+    try:
+        await _auto_task
+    except asyncio.CancelledError:
+        pass
+    finally:
+        _auto_task = None
+    await close_shared_client()
+
+
+async def _auto_loop() -> None:
+    global _next_run_at
+    while True:
+        interval = runtime_config.trading_interval_seconds()
+        _next_run_at = time.time() + interval
+        await asyncio.sleep(interval)
+        _next_run_at = None
+        if not settings.trading_enabled:
+            cycle_state["blocked_reason"] = "bot_desactivado"
+            continue
+        if not supervisor_alive():
+            cycle_state["blocked_reason"] = "sin_supervisor"
+            continue
+        db = SessionLocal()
+        try:
+            await run_cycle(db, supervised=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Ciclo automático de trading falló")
+        finally:
+            db.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -146,6 +261,10 @@ def set_paused(db: Session, paused: bool) -> None:
     db.commit()
 
 
+def set_enabled(db: Session, enabled: bool) -> bool:
+    return runtime_config.set_trading_enabled(db, enabled)
+
+
 def check_config() -> None:
     mode = settings.trading_mode.lower()
     if mode not in ("paper", "demo"):
@@ -228,11 +347,75 @@ def _candles_since(
     ]
 
 
-def _paper_balance(db: Session) -> float:
-    pnl = sum(
+def _paper_pnl(db: Session) -> float:
+    return sum(
         t.pnl or 0.0 for t in db.query(Trade).filter_by(status="closed", mode="paper").all()
     )
-    return settings.paper_start_balance + pnl
+
+
+def _paper_adjustment(db: Session) -> float:
+    row = db.get(AppMeta, PAPER_ADJUST_KEY)
+    try:
+        return float(row.value) if row is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _paper_balance(db: Session) -> float:
+    return settings.paper_start_balance + _paper_pnl(db) + _paper_adjustment(db)
+
+
+def set_paper_balance(db: Session, amount: float) -> float:
+    """Fija el balance paper a ``amount`` ajustando el desplazamiento persistido."""
+    if amount < 0:
+        raise TradingError("El balance no puede ser negativo")
+    adjustment = amount - settings.paper_start_balance - _paper_pnl(db)
+    row = db.get(AppMeta, PAPER_ADJUST_KEY)
+    if row is None:
+        db.add(AppMeta(key=PAPER_ADJUST_KEY, value=str(round(adjustment, 4))))
+    else:
+        row.value = str(round(adjustment, 4))
+    db.commit()
+    return _paper_balance(db)
+
+
+def reset_paper_balance(db: Session) -> float:
+    """Devuelve el balance paper a su valor inicial configurado."""
+    return set_paper_balance(db, settings.paper_start_balance)
+
+
+_account_cache: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+async def get_account(db: Session, ttl: float = 10.0) -> dict[str, Any]:
+    """Balance de la cuenta en uso (paper local o demo real de Capital)."""
+    mode = settings.trading_mode.lower()
+    if mode != "demo":
+        balance = _paper_balance(db)
+        return {
+            "mode": mode,
+            "currency": "USD",
+            "balance": round(balance, 2),
+            "available": round(balance, 2),
+            "deposit": settings.paper_start_balance,
+            "profit_loss": round(balance - settings.paper_start_balance, 2),
+            "source": "paper",
+        }
+    now = time.time()
+    if _account_cache["data"] is not None and now - float(_account_cache["at"]) < ttl:
+        return {**_account_cache["data"], "mode": mode, "source": "capital"}
+    info = await _trading_client().get_account_info()
+    _account_cache["at"] = now
+    _account_cache["data"] = info
+    return {"mode": mode, "source": "capital", **info}
+
+
+async def top_up_demo(amount: float) -> dict[str, Any]:
+    """Añade fondos ficticios a la cuenta DEMO y refresca la caché de balance."""
+    result = await _trading_client().top_up_demo_account(amount)
+    _account_cache["at"] = 0.0
+    _account_cache["data"] = None
+    return result
 
 
 def _realized_today(db: Session, mode: str) -> float:
@@ -378,6 +561,13 @@ def _collect_candidates(db: Session, now: int) -> list[dict[str, Any]]:
         for instrument in instruments:
             last = _latest_candle(db, instrument.id, resolution)
             if last is None:
+                _log_once(
+                    f"nodata:{instrument.epic}:{resolution}",
+                    instrument.epic,
+                    "omitida",
+                    "sin velas para esta resolución (actualiza datos)",
+                    resolution,
+                )
                 continue
             flag = (
                 db.query(Flag)
@@ -391,6 +581,13 @@ def _collect_candidates(db: Session, now: int) -> list[dict[str, Any]]:
                 .first()
             )
             if flag is None or flag.target is None or flag.stop is None:
+                _log_once(
+                    f"noflag:{instrument.epic}:{resolution}",
+                    instrument.epic,
+                    "omitida",
+                    "sin bandera completada con ruptura en esta resolución",
+                    resolution,
+                )
                 continue
 
             key = f"{instrument.epic}:{flag.resolution}:{flag.pole_start_ts}:{flag.breakout_ts}"
@@ -398,8 +595,24 @@ def _collect_candidates(db: Session, now: int) -> list[dict[str, Any]]:
                 continue  # ya se operó (o se evaluó) esta señal
 
             age_bars = (last.ts - flag.breakout_ts) / interval
-            if age_bars < 1 or age_bars > settings.signal_max_age_bars:
-                continue  # ruptura demasiado vieja (o en la vela que aún no cerró)
+            if age_bars < 1:
+                _log_once(
+                    key,
+                    instrument.epic,
+                    "omitida",
+                    "ruptura en la vela actual (esperando cierre)",
+                    resolution,
+                )
+                continue
+            if age_bars > settings.signal_max_age_bars:
+                _log_once(
+                    key,
+                    instrument.epic,
+                    "omitida",
+                    f"ruptura demasiado antigua ({age_bars:.1f} velas; máx {settings.signal_max_age_bars})",
+                    resolution,
+                )
+                continue
             if now - last.ts > 4 * interval:
                 _log_once(
                     key,
@@ -634,30 +847,36 @@ async def open_new_trades(
 # --------------------------------------------------------------------------- #
 # Ciclo principal
 # --------------------------------------------------------------------------- #
-async def run_cycle(db: Session) -> dict[str, Any]:
+async def run_cycle(db: Session, supervised: bool = False) -> dict[str, Any]:
     if not settings.trading_enabled:
         return {"enabled": False}
 
+    if supervised and not supervisor_alive():
+        cycle_state["blocked_reason"] = "sin_supervisor"
+        return {"enabled": True, "blocked": "sin_supervisor"}
+
     async with _trading_lock:
+        started = time.perf_counter()
+        cycle_state["running"] = True
+        cycle_state["blocked_reason"] = None
         cycle_state["last_run_at"] = int(time.time())
         try:
             check_config()
             mode = settings.trading_mode.lower()
-            client = get_capital_client() if mode == "demo" else None
-            try:
-                closed = await manage_open_trades(db, client)
-                opened = 0
-                if not is_paused(db):
-                    opened = await open_new_trades(db, client, int(time.time()))
-            finally:
-                if client is not None:
-                    await client.close()
+            client = _trading_client() if mode == "demo" else None
+            closed = await manage_open_trades(db, client)
+            opened = 0
+            if not is_paused(db):
+                opened = await open_new_trades(db, client, int(time.time()))
             result = {"enabled": True, "mode": mode, "closed": closed, "opened": opened}
             cycle_state["last_error"] = None
         except (TradingError, CapitalError) as exc:
             cycle_state["last_error"] = str(exc)
             logger.error("Ciclo de trading: %s", exc)
             result = {"enabled": True, "error": str(exc)}
+        finally:
+            cycle_state["running"] = False
+            cycle_state["last_duration_ms"] = int((time.perf_counter() - started) * 1000)
         cycle_state["last_result"] = result
         return result
 
@@ -672,12 +891,9 @@ async def close_trade_now(db: Session, trade_id: int) -> Trade:
     async with _trading_lock:
         if trade.mode == "demo":
             check_config()
-            client = get_capital_client()
-            try:
-                if trade.deal_id:
-                    await client.close_position(trade.deal_id)  # type: ignore[attr-defined]
-            finally:
-                await client.close()
+            client = _trading_client()
+            if trade.deal_id:
+                await client.close_position(trade.deal_id)  # type: ignore[attr-defined]
         _finalize(db, trade, price, "manual", int(time.time()))
     learner.retrain(db, trade.resolution)
     return trade
@@ -706,8 +922,11 @@ def trade_view(db: Session, trade: Trade) -> dict[str, Any]:
         "pnl": trade.pnl,
         "r_multiple": trade.r_multiple,
         "p_win": trade.p_win,
+        "deal_id": trade.deal_id,
         "last_price": None,
         "unrealized_pnl": None,
+        "stop_distance_pct": None,
+        "target_distance_pct": None,
     }
     if trade.status == "open":
         instrument = db.query(Instrument).filter_by(epic=trade.epic).one_or_none()
@@ -718,6 +937,13 @@ def trade_view(db: Session, trade: Trade) -> dict[str, Any]:
             data["unrealized_pnl"] = round(
                 compute_pnl(trade.direction, trade.size, trade.entry_price, last.close, cost), 2
             )
+            if last.close:
+                data["stop_distance_pct"] = round(
+                    abs(last.close - trade.stop) / last.close * 100, 2
+                )
+                data["target_distance_pct"] = round(
+                    abs(trade.target - last.close) / last.close * 100, 2
+                )
     return data
 
 
@@ -793,6 +1019,9 @@ def get_status(db: Session) -> dict[str, Any]:
         "mode": mode,
         "paused": is_paused(db),
         "config_error": config_error,
+        "supervisor": supervisor_status(),
+        "interval_seconds": runtime_config.trading_interval_seconds(),
+        "thresholds": runtime_config.thresholds(),
         "warning": (
             "Estás usando datos MOCK (sintéticos): los resultados no significan nada."
             if settings.data_source.lower() == "mock"

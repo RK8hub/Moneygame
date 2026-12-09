@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # --- Trading (bot que compra y vende) -------------------------------
     trading_enabled: bool = False
     trading_mode: str = "paper"
+    # Cada cuánto el bot revisa el mercado mientras la UI supervisa (segundos).
+    trading_interval_seconds: int = 30
     risk_per_trade_pct: float = 1.0
     max_open_trades: int = 3
     max_daily_loss_pct: float = 3.0

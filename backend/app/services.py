@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from .analysis.flags import detect_flags
 from .analysis.predictor import predict_next_flag
 from .capital.client import BaseCapitalClient, CapitalError, get_capital_client
+from .capital.client import RESOLUTION_SECONDS
 from .config import settings
 from .db import Candle, Flag, Instrument, NewsItem, Prediction
 from .news.provider import BaseNewsProvider, get_news_provider
@@ -24,6 +25,7 @@ from .schemas import (
     NewsOut,
     PredictionOut,
 )
+from .trading import runtime_config
 
 logger = logging.getLogger("moneygame.services")
 
@@ -126,6 +128,8 @@ def analyze_candles(
         flags_daily,
         sentiment,
         lookback or settings.flags_lookback,
+        candles_15m=candles_15m,
+        resolution=settings.flags_resolution,
     )
     return flags_15m, flags_daily, prediction
 
@@ -143,15 +147,16 @@ async def refresh_instrument(
     total_news = 0
     try:
         detected_by_resolution: dict[str, list[dict]] = {}
-        for resolution, max_bars in (
-            (settings.flags_resolution, settings.candles_15m),
-            (settings.daily_resolution, settings.candles_daily),
-        ):
+        candles_by_resolution: dict[str, list[dict]] = {}
+        resolutions = runtime_config.all_resolutions()
+        for resolution in resolutions:
+            max_bars = settings.candles_daily if RESOLUTION_SECONDS.get(resolution) == 86400 else settings.candles_15m
             try:
                 candles = await client.get_candles(instrument.epic, resolution, max_bars)
             except CapitalError as exc:
                 logger.warning("Candles no disponibles para %s %s: %s", instrument.epic, resolution, exc)
                 candles = []
+            candles_by_resolution[resolution] = candles
             _store_candles(db, instrument, resolution, candles)
             detected = detect_flags(
                 candles,
@@ -173,11 +178,16 @@ async def refresh_instrument(
         total_news += len(news)
 
         sentiment = _average_sentiment(news)
+        flags_15m = detected_by_resolution.get(settings.flags_resolution, [])
+        flags_daily = detected_by_resolution.get(settings.daily_resolution, [])
+        candles_15m = candles_by_resolution.get(settings.flags_resolution, [])
         prediction = predict_next_flag(
-            detected_by_resolution.get(settings.flags_resolution, []),
-            detected_by_resolution.get(settings.daily_resolution, []),
+            flags_15m,
+            flags_daily,
             sentiment,
             settings.flags_lookback,
+            candles_15m=candles_15m,
+            resolution=settings.flags_resolution,
         )
         db.add(
             Prediction(

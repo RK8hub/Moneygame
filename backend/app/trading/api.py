@@ -21,6 +21,101 @@ def status(db: Session = Depends(get_db)) -> dict:
     return engine.get_status(db)
 
 
+@router.post("/heartbeat")
+def heartbeat() -> dict:
+    """El frontend avisa de que sigue vivo; sin esto el bot no opera."""
+    return engine.record_heartbeat()
+
+
+class ConfigUpdate(BaseModel):
+    interval_seconds: int | None = None
+    thresholds: dict | None = None
+    mode: str | None = None
+
+
+def _config_view(db: Session) -> dict:
+    return {
+        "mode": runtime_config.trading_mode(),
+        "interval_seconds": runtime_config.trading_interval_seconds(),
+        "min_interval_seconds": runtime_config.MIN_INTERVAL_SECONDS,
+        "max_interval_seconds": runtime_config.MAX_INTERVAL_SECONDS,
+        "supervisor_ttl_seconds": runtime_config.supervisor_ttl_seconds(),
+        "thresholds": runtime_config.thresholds(),
+        "supervisor": engine.supervisor_status(),
+    }
+
+
+@router.get("/config")
+def get_config(db: Session = Depends(get_db)) -> dict:
+    return _config_view(db)
+
+
+@router.put("/config")
+def put_config(body: ConfigUpdate, db: Session = Depends(get_db)) -> dict:
+    try:
+        if body.mode is not None:
+            runtime_config.set_trading_mode(db, body.mode)
+        if body.interval_seconds is not None:
+            runtime_config.set_trading_interval(db, body.interval_seconds)
+        if body.thresholds:
+            runtime_config.set_thresholds(db, body.thresholds)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _config_view(db)
+
+
+@router.get("/account")
+async def account(db: Session = Depends(get_db)) -> dict:
+    """Balance de la cuenta en uso: paper (simulado) o demo (Capital.com)."""
+    try:
+        return await engine.get_account(db)
+    except CapitalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class BalanceUpdate(BaseModel):
+    amount: float | None = None
+    reset: bool = False
+
+
+@router.post("/balance")
+def set_balance(body: BalanceUpdate, db: Session = Depends(get_db)) -> dict:
+    """Ajusta el balance paper local (simulado)."""
+    if settings.trading_mode.lower() == "demo":
+        raise HTTPException(
+            status_code=400,
+            detail="En modo demo usa /api/trading/demo/topup para el balance ficticio de Capital",
+        )
+    try:
+        if body.reset:
+            balance = engine.reset_paper_balance(db)
+        elif body.amount is not None:
+            balance = engine.set_paper_balance(db, body.amount)
+        else:
+            raise engine.TradingError("Indica un importe o pide reset")
+    except engine.TradingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"mode": "paper", "balance": round(balance, 2)}
+
+
+class TopUpRequest(BaseModel):
+    amount: float
+
+
+@router.post("/demo/topup")
+async def demo_topup(body: TopUpRequest) -> dict:
+    """Añade fondos ficticios a la cuenta DEMO de Capital.com."""
+    if settings.trading_mode.lower() != "demo":
+        raise HTTPException(status_code=400, detail="topUp solo aplica en modo demo")
+    if settings.data_source.lower() != "capital":
+        raise HTTPException(status_code=400, detail="topUp requiere DATA_SOURCE=capital")
+    try:
+        result = await engine.top_up_demo(body.amount)
+    except CapitalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"mode": "demo", **result}
+
+
 @router.get("/trades")
 def trades(
     status: str | None = Query(default=None, pattern="^(open|closed)$"),
@@ -52,6 +147,19 @@ def pause(db: Session = Depends(get_db)) -> dict:
 def resume(db: Session = Depends(get_db)) -> dict:
     engine.set_paused(db, False)
     return {"paused": False}
+
+
+@router.post("/enable")
+async def enable(db: Session = Depends(get_db)) -> dict:
+    enabled = engine.set_enabled(db, True)
+    result = await engine.run_cycle(db)
+    return {"enabled": enabled, "run": result}
+
+
+@router.post("/disable")
+def disable(db: Session = Depends(get_db)) -> dict:
+    enabled = engine.set_enabled(db, False)
+    return {"enabled": enabled}
 
 
 @router.post("/run")
@@ -94,6 +202,18 @@ def _resolution_config(db: Session) -> dict:
 @router.get("/resolutions")
 def get_resolutions(db: Session = Depends(get_db)) -> dict:
     return _resolution_config(db)
+
+
+@router.get("/summary")
+def trading_summary(db: Session = Depends(get_db)) -> dict:
+    """Resumen completo del trading para el dashboard de trading."""
+    return {
+        "status": engine.get_status(db),
+        "open_trades": [engine.trade_view(db, t) for t in db.query(Trade).filter_by(status="open", mode=settings.trading_mode).all()],
+        "closed_trades": [engine.trade_view(db, t) for t in db.query(Trade).filter_by(status="closed", mode=settings.trading_mode).order_by(Trade.closed_at.desc(), Trade.id.desc()).limit(50).all()],
+        "decisions": list(engine.decisions),
+        "resolutions": _resolution_config(db),
+    }
 
 
 @router.put("/resolutions")

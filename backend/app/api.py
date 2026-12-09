@@ -71,6 +71,18 @@ def live_status(request: Request) -> dict:
     return live.status()
 
 
+@router.post("/live/toggle")
+async def live_toggle(request: Request) -> dict:
+    live = _live(request)
+    if live is None:
+        return {"enabled": False, "started": False, "source": "offline", "error": "Live engine no disponible"}
+    try:
+        await live.toggle()
+    except Exception as exc:
+        return {"enabled": settings.live_enabled, "error": str(exc), **live.status()}
+    return {"enabled": settings.live_enabled, **live.status()}
+
+
 @router.get("/account", response_model=AccountOut)
 async def account() -> AccountOut:
     client = get_capital_client()

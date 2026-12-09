@@ -171,8 +171,45 @@ export interface TradeRow {
   pnl: number | null;
   r_multiple: number | null;
   p_win: number | null;
+  deal_id: string | null;
   last_price: number | null;
   unrealized_pnl: number | null;
+  stop_distance_pct: number | null;
+  target_distance_pct: number | null;
+}
+
+export interface SupervisorStatus {
+  connected: boolean;
+  last_heartbeat_at: number | null;
+  age_seconds: number | null;
+  ttl_seconds: number;
+  interval_seconds: number;
+  next_run_at: number | null;
+  required: boolean;
+}
+
+export interface TradingConfig {
+  mode: TradeMode;
+  interval_seconds: number;
+  min_interval_seconds: number;
+  max_interval_seconds: number;
+  supervisor_ttl_seconds: number;
+  thresholds: Record<string, number>;
+  supervisor: SupervisorStatus;
+}
+
+export interface TradingAccount {
+  mode: TradeMode;
+  source: string;
+  currency?: string;
+  balance: number;
+  available?: number;
+  deposit?: number;
+  profit_loss?: number;
+  account_id?: string;
+  account_name?: string;
+  account_type?: string;
+  status?: string;
 }
 
 export interface Decision {
@@ -202,6 +239,9 @@ export interface TradingStatus {
   learners: Record<string, any>;
   limits: Record<string, any>;
   cycle: Record<string, any>;
+  supervisor: SupervisorStatus;
+  interval_seconds: number;
+  thresholds: Record<string, number>;
 }
 
 export interface ResolutionOption {

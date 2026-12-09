@@ -40,8 +40,10 @@ async def stop_auto_refresh() -> None:
 
 
 async def _loop() -> None:
-    interval = max(30, int(settings.refresh_interval_seconds))
+    from .trading.runtime_config import effective_refresh_seconds
+
     while True:
+        interval = effective_refresh_seconds()
         await asyncio.sleep(interval)
         db = SessionLocal()
         try:

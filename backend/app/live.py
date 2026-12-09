@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .analysis.flags import detect_flags
+from .analysis.feedback import evaluate_pending_predictions, recalibrate
 from .analysis.predictor import predict_next_flag
 from .capital.client import (
     RESOLUTION_SECONDS,
@@ -26,7 +27,8 @@ from .capital.client import (
 )
 from .capital.stream import CapitalStreamFeed
 from .config import settings
-from .db import Candle, Flag, Instrument, NewsItem, Prediction, SessionLocal
+from .db import Candle, Flag, Instrument, NewsItem, Prediction, SessionLocal, Session
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .services import get_instrument_detail
 
 logger = logging.getLogger("moneygame.live")
@@ -216,11 +218,6 @@ class LiveEngine:
             self._tasks.append(
                 asyncio.create_task(self._reconcile_loop(), name="moneygame-live-reconcile")
             )
-        else:
-            self._source = "mock"
-            self._tasks.append(
-                asyncio.create_task(self._mock_loop(), name="moneygame-live-mock")
-            )
 
         self._tasks.append(
             asyncio.create_task(self._push_loop(), name="moneygame-live-push")
@@ -229,6 +226,18 @@ class LiveEngine:
             asyncio.create_task(self._persist_loop(), name="moneygame-live-persist")
         )
         logger.info("Live engine activo (source=%s)", self._source)
+
+    async def toggle(self) -> None:
+        """Activa o desactiva el motor live en tiempo real."""
+        if settings.live_enabled:
+            settings.live_enabled = False
+            if self._started:
+                await self.stop()
+            return
+
+        settings.live_enabled = True
+        if not self._started:
+            await self.start()
 
     async def stop(self) -> None:
         if not self._started:
@@ -445,7 +454,9 @@ class LiveEngine:
     # ------------------------------------------------------------------
     # analysis / push / snapshots
     # ------------------------------------------------------------------
-    def _analyze(self, state: LiveState) -> None:
+    def _analyze(
+        self, state: LiveState, db: Session | None = None, instrument: Instrument | None = None
+    ) -> None:
         flags_15m = detect_flags(
             state.candles_15m,
             state.resolution,
@@ -465,6 +476,13 @@ class LiveEngine:
             flags_daily,
             state.sentiment,
             settings.flags_lookback,
+            candles_15m=state.candles_15m,
+            now_ts=int(time.time()),
+            persist=(db is not None and instrument is not None and state.last_price is not None),
+            db=db,
+            instrument_id=instrument.id if instrument else None,
+            resolution=state.resolution,
+            price_at_prediction=state.last_price,
         )
         for flag in flags_15m + flags_daily:
             flag["id"] = _live_flag_id(flag)
@@ -474,19 +492,37 @@ class LiveEngine:
         state.last_analysis = time.time()
 
     async def _push_loop(self) -> None:
+        last_eval = 0.0
         while True:
             await asyncio.sleep(max(0.1, float(settings.live_push_seconds)))
             now = time.time()
-            for epic, state in list(self._states.items()):
-                if self._subscribers.get(epic, 0) <= 0 or not state.dirty:
-                    continue
-                if (
-                    state.prediction is None
-                    or now - state.last_analysis >= max(0.2, float(settings.live_analysis_seconds))
-                ):
-                    self._analyze(state)
-                self._broadcast(epic, self._build_update(state))
-                state.dirty = False
+            db = SessionLocal()
+            try:
+                for epic, state in list(self._states.items()):
+                    if self._subscribers.get(epic, 0) <= 0 or not state.dirty:
+                        continue
+                    instrument = db.query(Instrument).filter_by(epic=epic).one_or_none()
+                    if (
+                        state.prediction is None
+                        or now - state.last_analysis >= max(0.2, float(settings.live_analysis_seconds))
+                    ):
+                        self._analyze(state, db=db, instrument=instrument)
+                    self._broadcast(epic, self._build_update(state))
+                    state.dirty = False
+
+                # Evaluate pending predictions every 30 seconds
+                if int(now) - int(last_eval) >= 30:
+                    current_prices = {
+                        epic: state.last_price
+                        for epic, state in self._states.items()
+                        if state.last_price is not None
+                    }
+                    evaluated = evaluate_pending_predictions(db, current_prices)
+                    if evaluated:
+                        logger.info("Evaluated %d pending predictions", evaluated)
+                    last_eval = now
+            finally:
+                db.close()
 
     def _build_update(self, state: LiveState) -> dict[str, Any]:
         return {
@@ -614,7 +650,12 @@ class LiveEngine:
             state.last_update = time.time()
             state.source = self._source
             state.dirty = True
-            self._analyze(state)
+            db = SessionLocal()
+            try:
+                instrument = db.query(Instrument).filter_by(epic=epic).one_or_none()
+                self._analyze(state, db=db, instrument=instrument)
+            finally:
+                db.close()
 
     async def _backfill(self, epic: str, resolution: str | None = None) -> None:
         state = self._states.get(epic)
@@ -781,31 +822,32 @@ class LiveEngine:
         resolution: str,
         candle: dict[str, Any],
     ) -> None:
-        row = (
-            db.query(Candle)
-            .filter_by(instrument_id=instrument.id, resolution=resolution, ts=int(candle["ts"]))
-            .one_or_none()
-        )
-        if row is None:
-            db.add(
-                Candle(
-                    instrument_id=instrument.id,
-                    resolution=resolution,
-                    ts=int(candle["ts"]),
-                    open=float(candle["open"]),
-                    high=float(candle["high"]),
-                    low=float(candle["low"]),
-                    close=float(candle["close"]),
-                    volume=float(candle.get("volume", 0.0)),
-                )
+        """Upsert atómico para evitar StaleDataError bajo concurrencia con refresh_all."""
+        ts = int(candle["ts"])
+        stmt = (
+            sqlite_insert(Candle)
+            .values(
+                instrument_id=instrument.id,
+                resolution=resolution,
+                ts=ts,
+                open=float(candle["open"]),
+                high=float(candle["high"]),
+                low=float(candle["low"]),
+                close=float(candle["close"]),
+                volume=float(candle.get("volume", 0.0)),
             )
-            return
-        row.open = float(candle["open"])
-        row.high = float(candle["high"])
-        row.low = float(candle["low"])
-        row.close = float(candle["close"])
-        if candle.get("volume"):
-            row.volume = float(candle["volume"])
+            .on_conflict_do_update(
+                index_elements=["instrument_id", "resolution", "ts"],
+                set_={
+                    "open": float(candle["open"]),
+                    "high": float(candle["high"]),
+                    "low": float(candle["low"]),
+                    "close": float(candle["close"]),
+                    "volume": float(candle.get("volume", 0.0)),
+                },
+            )
+        )
+        db.execute(stmt)
 
     @staticmethod
     def _replace_flags(

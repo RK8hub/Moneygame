@@ -13,7 +13,8 @@ import { InstrumentDetail } from "./components/InstrumentDetail";
 import { InstrumentList } from "./components/InstrumentList";
 import { ResolutionSwitcher } from "./components/ResolutionSwitcher";
 import { SearchBox } from "./components/SearchBox";
-import { TradingPanel } from "./components/TradingPanel";
+import { TradingPage } from "./pages/TradingPage";
+import { PruebaPage } from "./pages/PruebaPage";
 import { useLiveDetail } from "./hooks/useLiveDetail";
 import type { Account, InstrumentSummary } from "./types";
 
@@ -21,6 +22,7 @@ export default function App() {
   const [instruments, setInstruments] = useState<InstrumentSummary[]>([]);
   const [account, setAccount] = useState<Account | null>(null);
   const [selectedEpic, setSelectedEpic] = useState<string | null>(null);
+  const [view, setView] = useState<"dashboard" | "trading" | "prueba">("dashboard");
   const [resolution, setResolution] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [accountLoading, setAccountLoading] = useState(true);
@@ -34,9 +36,16 @@ export default function App() {
     lastUpdate,
     resetKey,
     reload: reloadDetail,
+    toggleLive,
   } = useLiveDetail(selectedEpic, resolution);
 
   selectedRef.current = selectedEpic;
+
+  useEffect(() => {
+    const path = window.location.pathname;
+    if (path === "/trading") setView("trading");
+    else if (path === "/prueba") setView("prueba");
+  }, []);
 
   const loadInstruments = useCallback(async (selectFirst = false) => {
     const data = await fetchInstruments(5);
@@ -137,6 +146,16 @@ export default function App() {
     }
   }
 
+  const goToTrading = () => setView("trading");
+  const goToDashboard = () => setView("dashboard");
+
+  if (view === "trading") {
+    return <TradingPage onBack={goToDashboard} />;
+  }
+  if (view === "prueba") {
+    return <PruebaPage />;
+  }
+
   return (
     <div className="flex h-full flex-col bg-[#0a0e13] text-slate-200">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[#202936] bg-[#0d1219] px-3 sm:px-4">
@@ -179,6 +198,12 @@ export default function App() {
           >
             <Icon name="refresh" size={14} className={refreshing ? "animate-spin" : ""} />
             <span className="hidden sm:inline">{refreshing ? "Actualizando…" : "Actualizar"}</span>
+          </button>
+          <button
+            onClick={goToTrading}
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 transition"
+          >
+            <Icon name="trend" size={14} /> Trading
           </button>
         </div>
       </header>
@@ -226,6 +251,7 @@ export default function App() {
               detail={detail}
               live={{ phase, source, lastUpdate, resetKey }}
               resolution={resolution ?? undefined}
+              toggleLive={toggleLive}
             />
           ) : (
             <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-6 text-center">
@@ -245,13 +271,10 @@ export default function App() {
 
         <aside className="min-h-0 border-t border-[#202936] bg-[#0d1219] md:col-span-2 lg:col-span-1 lg:border-l lg:border-t-0 overflow-y-auto">
           {detail ? (
-            <>
-              <AnalysisRail detail={detail} live={{ phase, source, lastUpdate }} />
-              <TradingPanel />
-            </>
+            <AnalysisRail detail={detail} live={{ phase, source, lastUpdate }} />
           ) : (
             <div className="flex h-full min-h-[240px] items-center justify-center p-6 text-center text-xs text-slate-500">
-              La predicción, banderas, noticias y trading aparecerán aquí.
+              La predicción, banderas y noticias aparecerán aquí.
             </div>
           )}
         </aside>

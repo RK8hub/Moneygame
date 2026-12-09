@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchInstrument, liveUrl } from "../api";
+import { fetchInstrument, liveUrl, toggleLive as fetchLiveToggle } from "../api";
 import type {
   Candle,
   InstrumentDetail,
@@ -15,6 +15,7 @@ export interface LiveConnection {
   lastUpdate: number | null;
   resetKey: number;
   reload: () => Promise<void>;
+  toggleLive: () => Promise<void>;
 }
 
 function mergeCandle(list: Candle[], candle: Candle, maxBars: number): Candle[] {
@@ -251,5 +252,16 @@ export function useLiveDetail(
     }
   }, [epic, resolution]);
 
-  return { detail, phase, source, lastUpdate, resetKey, reload };
+    const toggleLive = useCallback(async () => {
+    if (!epic) return;
+    try {
+      const result = await fetchLiveToggle();
+      setPhase(result.enabled ? "live" : "offline");
+      setSource(result.source);
+    } catch {
+      // keep existing state if toggle fails
+    }
+  }, [epic]);
+
+  return { detail, phase, source, lastUpdate, resetKey, reload, toggleLive };
 }

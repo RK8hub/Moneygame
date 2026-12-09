@@ -9,10 +9,14 @@ Weights are recalibrated from historical outcomes via feedback.py.
 
 from __future__ import annotations
 
+import logging
+
 from typing import Any
 
 from .feedback import compute_adaptive_probability
 from .indicators import atr_series, average
+
+logger = logging.getLogger(__name__)
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -244,16 +248,20 @@ def predict_next_flag(
     if persist and db is not None and instrument_id is not None and price_at_prediction is not None:
         from .feedback import record_prediction
 
-        record_prediction(
-            db=db,
-            instrument_id=instrument_id,
-            resolution=resolution or (flags_15m[0].get("resolution") if flags_15m else "MINUTE_15"),
-            direction=direction,
-            probability=probability,
-            rationale=result["rationale"],
-            components=components,
-            price_at_prediction=price_at_prediction,
-        )
+        try:
+            record_prediction(
+                db=db,
+                instrument_id=instrument_id,
+                resolution=resolution or (flags_15m[0].get("resolution") if flags_15m else "MINUTE_15"),
+                direction=direction,
+                probability=probability,
+                rationale=result["rationale"],
+                components=components,
+                price_at_prediction=price_at_prediction,
+            )
+        except Exception as exc:
+            logger = logging.getLogger("moneygame.analysis.predictor")
+            logger.warning("Error al registrar predicción (DB locked?): %s", exc)
 
     return result
 

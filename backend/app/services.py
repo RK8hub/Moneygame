@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from .analysis.flags import detect_flags
-from .analysis.predictor import predict_next_flag
+from .analysis.predictor import predict_next_candle, predict_next_flag
+from .analysis.candle_feedback import evaluate_candle_predictions, record_candle_prediction, stats as candle_prediction_stats
+from .analysis.candle_model import asset_stats as candle_asset_stats, calibrate as calibrate_candle_prediction
 from .capital.client import BaseCapitalClient, CapitalError, get_capital_client
 from .capital.client import RESOLUTION_SECONDS
 from .config import settings
@@ -218,10 +221,13 @@ async def _refresh_all(db: Session) -> dict:
     total_flags = 0
     total_news = 0
     try:
-        for instrument in instruments:
+        for idx, instrument in enumerate(instruments):
             result = await refresh_instrument(db, instrument, client=client, provider=provider)
             total_flags += result["flags"]
             total_news += result["news"]
+            # Pequeña separación entre instrumentos para no golpear el rate limit del broker.
+            if idx + 1 < len(instruments):
+                await asyncio.sleep(0.5)
     finally:
         await client.close()
 
@@ -301,6 +307,60 @@ def _latest_prediction(db: Session, instrument_id: int) -> PredictionOut | None:
     )
 
 
+def _trade_skip_reason(db: Session, instrument: Instrument) -> tuple[bool, str | None]:
+    """Motivo por el que el bot NO operaría esta señal (mismos umbrales que el motor)."""
+    resolution = settings.flags_resolution
+    interval = RESOLUTION_SECONDS.get(resolution, 900)
+    last = (
+        db.query(Candle)
+        .filter_by(instrument_id=instrument.id, resolution=resolution)
+        .order_by(Candle.ts.desc())
+        .first()
+    )
+    flag = (
+        db.query(Flag)
+        .filter_by(instrument_id=instrument.id, resolution=resolution, status="completed")
+        .filter(Flag.breakout_ts.isnot(None))
+        .order_by(Flag.breakout_ts.desc())
+        .first()
+    )
+    if flag is None or flag.target is None or flag.stop is None:
+        return False, "sin bandera completada con ruptura en esta resolución"
+    if last is None:
+        return False, "sin velas para esta resolución (actualiza datos)"
+
+    age_bars = (last.ts - flag.breakout_ts) / interval
+    if age_bars < 1:
+        return False, "ruptura en la vela actual (esperando cierre)"
+    # En timeframes cortos (1m/5m) 3 velas expiran demasiado rápido; mínimo ~30 min.
+    max_age = (
+        max(settings.signal_max_age_bars, math.ceil(1800 / interval))
+        if interval < 900
+        else settings.signal_max_age_bars
+    )
+    if age_bars > max_age:
+        return False, f"ruptura demasiado antigua ({age_bars:.1f} velas; máx {max_age})"
+    if int(time.time()) - last.ts > 4 * interval:
+        return False, "datos desactualizados (mercado cerrado?)"
+    if flag.quality < settings.min_flag_quality:
+        return False, f"calidad {flag.quality:.2f} < {settings.min_flag_quality:.2f}"
+
+    direction = "buy" if flag.direction == "bull" else "sell"
+    entry = float(last.close)
+    risk_dist = abs(entry - flag.stop)
+    reward_dist = abs(flag.target - entry)
+    valid_side = (
+        (direction == "buy" and flag.stop < entry < flag.target)
+        or (direction == "sell" and flag.target < entry < flag.stop)
+    )
+    if not valid_side or risk_dist <= 0:
+        return False, "el precio ya salió del rango stop/objetivo"
+    rr = reward_dist / risk_dist
+    if rr < settings.min_reward_risk:
+        return False, f"ganancia/riesgo {rr:.2f} < {settings.min_reward_risk:.2f}"
+    return True, None
+
+
 def _recent_flags(db: Session, instrument_id: int, resolution: str, lookback: int) -> list[FlagOut]:
     flags = (
         db.query(Flag)
@@ -343,6 +403,10 @@ def _news_sentiment(db: Session, instrument_id: int) -> float:
 
 def _summary_fields(db: Session, instrument: Instrument, lookback: int) -> dict:
     last_price, change_pct = _price_stats(db, instrument.id)
+    prediction = _latest_prediction(db, instrument.id)
+    if prediction is not None:
+        operable, skip_reason = _trade_skip_reason(db, instrument)
+        prediction = prediction.model_copy(update={"operable": operable, "skip_reason": skip_reason})
     return {
         "epic": instrument.epic,
         "name": instrument.name,
@@ -353,7 +417,7 @@ def _summary_fields(db: Session, instrument: Instrument, lookback: int) -> dict:
         "change_pct": change_pct,
         "sentiment": _news_sentiment(db, instrument.id),
         "flags": _recent_flags(db, instrument.id, settings.flags_resolution, lookback),
-        "prediction": _latest_prediction(db, instrument.id),
+        "prediction": prediction,
     }
 
 
@@ -406,12 +470,33 @@ def get_instrument_detail(
         .all()
     )
 
+    main_candles = candle_rows(resolution)
+    raw_candle_prediction = predict_next_candle([c.model_dump() for c in main_candles])
+    interval = RESOLUTION_SECONDS.get(resolution, 900)
+    model = candle_asset_stats(db, instrument_id=instrument.id, resolution=resolution)
+    candle_prediction = calibrate_candle_prediction(raw_candle_prediction, model)
+    if main_candles and candle_prediction.get("direction") in ("bull", "bear"):
+        last_ts = main_candles[-1].ts
+        record_candle_prediction(
+            db,
+            instrument_id=instrument.id,
+            resolution=resolution,
+            candle_ts=last_ts + interval,
+            direction=candle_prediction["direction"],
+            probability=float(candle_prediction["probability"]),
+            components=candle_prediction.get("components"),
+        )
+        evaluate_candle_predictions(db, instrument_id=instrument.id, resolution=resolution)
+    c_stats = candle_prediction_stats(db, instrument_id=instrument.id, resolution=resolution)
+    c_stats["model"] = model
     return InstrumentDetail(
         **_summary_fields(db, instrument, lookback),
-        candles_15m=candle_rows(resolution),
+        candles_15m=main_candles,
         candles_daily=candle_rows(settings.daily_resolution),
         news=[NewsOut.model_validate(item) for item in news_rows],
         resolution=resolution,
+        candle_prediction=candle_prediction,
+        candle_prediction_stats=c_stats,
     )
 
 

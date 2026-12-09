@@ -342,6 +342,11 @@ def _as_float(value: Any) -> float | None:
 
 
 class CapitalClient(BaseCapitalClient):
+    # Limitador compartido entre instancias: evita ráfagas 429 (demo sensible).
+    _rate_lock: asyncio.Lock | None = None
+    _next_request_at: float = 0.0
+    _min_interval: float = 0.15  # s entre requests REST (suave; evita bursts)
+
     def __init__(self) -> None:
         self.base_url = settings.capital_base_url.rstrip("/")
         self.api_key = settings.capital_api_key
@@ -371,6 +376,28 @@ class CapitalClient(BaseCapitalClient):
             wait = float(2 * (attempt + 1))
         return min(max(wait, 1.0), 30.0)
 
+    def _get_rate_lock(self) -> asyncio.Lock:
+        lock = type(self)._rate_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            type(self)._rate_lock = lock
+        return lock
+
+    async def _throttle(self) -> None:
+        lock = self._get_rate_lock()
+        async with lock:
+            now = time.monotonic()
+            wait = type(self)._next_request_at - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+            now = time.monotonic()
+            type(self)._next_request_at = max(type(self)._next_request_at, now) + type(self)._min_interval
+
+    async def _backoff(self, seconds: float) -> None:
+        lock = self._get_rate_lock()
+        async with lock:
+            type(self)._next_request_at = max(type(self)._next_request_at, time.monotonic() + seconds)
+
     async def _authenticate(self) -> None:
         if not (self.api_key and self.identifier and self.password):
             raise CapitalError(
@@ -378,7 +405,8 @@ class CapitalClient(BaseCapitalClient):
                 "CAPITAL_IDENTIFIER, CAPITAL_API_KEY_PASSWORD)"
             )
         last: httpx.Response | None = None
-        for attempt in range(3):
+        for attempt in range(4):
+            await self._throttle()
             last = await self._http.post(
                 f"{self.base_url}/api/v1/session",
                 headers={"X-CAP-API-KEY": self.api_key, "Content-Type": "application/json"},
@@ -391,8 +419,9 @@ class CapitalClient(BaseCapitalClient):
                 return
             if last.status_code != 429:
                 break
-            logger.warning("Capital.com auth 429; reintento %s/3", attempt + 1)
-            await asyncio.sleep(self._retry_wait(last, attempt))
+            wait = self._retry_wait(last, attempt)
+            logger.warning("Capital.com auth 429; reintento %s/4 en %.1fs", attempt + 1, wait)
+            await self._backoff(wait)
         assert last is not None
         raise CapitalError(
             f"Autenticacion fallida ({last.status_code}): {last.text[:200]}"
@@ -412,14 +441,16 @@ class CapitalClient(BaseCapitalClient):
 
         url = f"{self.base_url}{path}"
         response: httpx.Response | None = None
-        for attempt in range(3):
+        for attempt in range(4):
+            await self._throttle()
             response = await self._http.request(method, url, headers=self._headers(), **kwargs)
             if response.status_code == 401:
                 await self._authenticate()
                 continue
-            if response.status_code == 429 and attempt < 2:
-                logger.warning("%s %s -> 429; reintento %s/3", method, path, attempt + 1)
-                await asyncio.sleep(self._retry_wait(response, attempt))
+            if response.status_code == 429 and attempt < 3:
+                wait = self._retry_wait(response, attempt)
+                logger.warning("%s %s -> 429; reintento %s/4 en %.1fs", method, path, attempt + 1, wait)
+                await self._backoff(wait)
                 continue
             break
 

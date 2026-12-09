@@ -66,3 +66,25 @@ export function resolutionLabel(key: string): string {
   };
   return labels[key] ?? key;
 }
+
+export function resolutionSeconds(key: string): number {
+  const map: Record<string, number> = {
+    MINUTE: 60,
+    MINUTE_5: 300,
+    MINUTE_15: 900,
+    MINUTE_30: 1800,
+    HOUR: 3600,
+    HOUR_4: 14400,
+    DAY: 86400,
+  };
+  return map[key] ?? 900;
+}
+
+export function fmtCountdown(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}

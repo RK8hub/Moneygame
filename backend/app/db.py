@@ -51,6 +51,7 @@ class Instrument(Base):
     predictions: Mapped[list["Prediction"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
     trades: Mapped[list["Trade"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
     prediction_outcomes: Mapped[list["PredictionOutcome"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
+    candle_predictions: Mapped[list["CandlePrediction"]] = relationship(back_populates="instrument", cascade="all, delete-orphan")
 
 
 class Candle(Base):
@@ -160,6 +161,29 @@ class PredictionOutcome(Base):
 
     prediction: Mapped[Prediction] = relationship(back_populates="prediction_outcomes")
     instrument: Mapped[Instrument] = relationship(back_populates="prediction_outcomes")
+
+
+class CandlePrediction(Base):
+    """Predicción de próxima vela + resultado real (para medir acierto)."""
+
+    __tablename__ = "candle_predictions"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "resolution", "candle_ts", name="uq_candle_prediction"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), index=True)
+    resolution: Mapped[str] = mapped_column(String(24), index=True)
+    candle_ts: Mapped[int] = mapped_column(BigInteger, index=True)  # vela pronosticada
+    direction: Mapped[str] = mapped_column(String(8))  # bull | bear
+    probability: Mapped[float] = mapped_column(Float)
+    components: Mapped[str] = mapped_column(Text, default="{}")
+    actual_direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    evaluated_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    instrument: Mapped[Instrument] = relationship(back_populates="candle_predictions")
 
 
 class Trade(Base):

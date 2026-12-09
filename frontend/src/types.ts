@@ -33,6 +33,31 @@ export interface Prediction {
   probability: number;
   rationale: string;
   components: Record<string, string | number | boolean | null>;
+  operable?: boolean | null;
+  skip_reason?: string | null;
+}
+
+export interface CandlePrediction {
+  direction: Direction;
+  probability: number;
+  rationale: string;
+  components: Record<string, string | number | boolean | null>;
+}
+
+export interface CandlePredictionHit {
+  candle_ts: number;
+  direction: Direction;
+  probability: number;
+  actual_direction: Direction | null;
+  correct: boolean | null;
+}
+
+export interface CandlePredictionStats {
+  n: number;
+  hits: number;
+  hit_rate: number | null;
+  pending: number;
+  recent: CandlePredictionHit[];
 }
 
 export interface Candle {
@@ -62,6 +87,8 @@ export interface InstrumentDetail extends InstrumentSummary {
   candles_daily: Candle[];
   news: NewsItem[];
   resolution: string;
+  candle_prediction?: CandlePrediction | null;
+  candle_prediction_stats?: CandlePredictionStats | null;
 }
 
 export interface RefreshResult {

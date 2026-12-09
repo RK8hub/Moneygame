@@ -10,7 +10,6 @@ import {
   fetchTradingStatus,
   runTradingCycle,
   saveTradingConfig,
-  sendHeartbeat,
   setPaperBalance,
   setTradingEnabled,
   setTradingPaused,
@@ -50,6 +49,19 @@ const Stat = ({ label, value, tone }: { label: string; value: string; tone?: str
   </div>
 );
 
+const THRESHOLD_FIELDS: { key: string; label: string; step: string; suffix?: string }[] = [
+  { key: "risk_per_trade_pct", label: "Riesgo por trade", step: "0.1", suffix: "%" },
+  { key: "max_open_trades", label: "Máx. operaciones abiertas", step: "1" },
+  { key: "max_daily_loss_pct", label: "Pérdida diaria máx.", step: "0.1", suffix: "%" },
+  { key: "max_notional_pct", label: "Tamaño máx. posición", step: "1", suffix: "% balance" },
+  { key: "min_flag_quality", label: "Calidad mínima", step: "0.01" },
+  { key: "min_reward_risk", label: "R/R mínimo", step: "0.1" },
+  { key: "min_expected_r", label: "Ventaja esperada mín. (R)", step: "0.01" },
+  { key: "signal_max_age_bars", label: "Edad máx. señal (velas)", step: "1" },
+  { key: "max_hold_bars", label: "Máx. velas en posición", step: "1" },
+  { key: "explore_rate", label: "Exploración", step: "0.01" },
+];
+
 export function TradingPage({ onBack }: { onBack: () => void }) {
   const [status, setStatus] = useState<TradingStatus | null>(null);
   const [open, setOpen] = useState<TradeRow[]>([]);
@@ -63,8 +75,10 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [intervalInput, setIntervalInput] = useState<number>(30);
   const [balanceInput, setBalanceInput] = useState<string>("");
+  const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
   const [now, setNow] = useState<number>(() => Date.now() / 1000);
   const intervalLoaded = useRef(false);
+  const thresholdsLoaded = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -88,6 +102,12 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
           setIntervalInput(cfg.interval_seconds);
           intervalLoaded.current = true;
         }
+        if (!thresholdsLoaded.current) {
+          const draft: Record<string, string> = {};
+          for (const f of THRESHOLD_FIELDS) draft[f.key] = String(cfg.thresholds[f.key] ?? "");
+          setThresholdDraft(draft);
+          thresholdsLoaded.current = true;
+        }
       }
       setAccount(acc);
       setError(null);
@@ -95,25 +115,6 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
-
-  // El bot SOLO opera mientras el frontend envía este latido.
-  useEffect(() => {
-    let cancelled = false;
-    const beat = async () => {
-      try {
-        await sendHeartbeat();
-      } catch {
-        /* el estado de supervisión se refleja en el siguiente load */
-      }
-      if (!cancelled) void load();
-    };
-    void beat();
-    const beatId = setInterval(beat, 10_000);
-    return () => {
-      cancelled = true;
-      clearInterval(beatId);
-    };
-  }, [load]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 1_000);
@@ -156,6 +157,25 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
       setConfig(cfg);
       setIntervalInput(cfg.interval_seconds);
     }, `Intervalo de revisión: ${value}s`);
+  };
+
+  const saveThresholds = async () => {
+    const thresholds: Record<string, number> = {};
+    for (const f of THRESHOLD_FIELDS) {
+      const n = Number(thresholdDraft[f.key]);
+      if (!Number.isFinite(n)) {
+        setError(`Valor no válido para ${f.label}`);
+        return;
+      }
+      thresholds[f.key] = n;
+    }
+    await act(async () => {
+      const cfg = await saveTradingConfig({ thresholds });
+      setConfig(cfg);
+      const draft: Record<string, string> = {};
+      for (const f of THRESHOLD_FIELDS) draft[f.key] = String(cfg.thresholds[f.key] ?? "");
+      setThresholdDraft(draft);
+    }, "Parámetros de riesgo/entrada guardados");
   };
 
   const applyBalance = async (reset = false) => {
@@ -213,8 +233,6 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
       : null;
   const phase = !status.enabled
     ? "DESACTIVADO"
-    : !supervisor?.connected
-    ? "SIN SUPERVISIÓN"
     : status.paused
     ? "PAUSA ENTRADAS"
     : status.cycle?.running
@@ -222,8 +240,6 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
     : "ESPERANDO";
   const badge = !status.enabled
     ? { text: "DESACTIVADO", cls: "bg-slate-700 text-slate-200" }
-    : !supervisor?.connected
-    ? { text: "SIN SUPERVISIÓN", cls: "bg-rose-700 text-white" }
     : status.paused
     ? { text: "EN PAUSA", cls: "bg-amber-600/80 text-white" }
     : { text: "ACTIVO", cls: "bg-emerald-600 text-white" };
@@ -249,17 +265,7 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-semibold ${
-              supervisor?.connected
-                ? "bg-sky-600/80 text-white"
-                : "bg-rose-900/60 text-rose-200"
-            }`}
-            title="El bot solo opera mientras esta pantalla está enviando latidos"
-          >
-            {supervisor?.connected ? "SUPERVISIÓN CONECTADA" : "SUPERVISIÓN PERDIDA"}
-          </span>
-          {status.enabled && supervisor?.connected && (
+          {status.enabled && (
             <span className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-300">
               Próxima revisión: {countdown != null ? `${countdown}s` : "—"}
             </span>
@@ -343,7 +349,7 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
                 className={`h-2 w-2 rounded-full ${
                   phase === "TRABAJANDO"
                     ? "bg-emerald-400 animate-pulse"
-                    : phase === "SIN SUPERVISIÓN" || phase === "DESACTIVADO"
+                    : phase === "DESACTIVADO"
                     ? "bg-rose-400"
                     : phase === "PAUSA ENTRADAS"
                     ? "bg-amber-400"
@@ -353,9 +359,9 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
               <span className="text-sm font-semibold text-slate-100">{phase}</span>
             </div>
             <p className="mt-1 text-[11px] text-slate-400">
-              {supervisor?.connected
-                ? `Latido hace ${supervisor.age_seconds ?? 0}s · válido ${supervisor.ttl_seconds}s`
-                : "Abre/activa esta pantalla y el bot reanudará la supervisión."}
+              {status.enabled
+                ? "Ejecutándose en segundo plano (sin depender de esta pantalla)."
+                : "Bot desactivado."}
             </p>
             <p className="mt-0.5 text-[11px] text-slate-500">
               Último ciclo:{" "}
@@ -371,13 +377,14 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-              Cadencia de revisión
+              Revisión alineada a vela 1m
             </p>
             <div className="mt-1 flex items-center gap-2">
               <input
                 type="number"
-                min={config?.min_interval_seconds ?? 15}
-                max={config?.max_interval_seconds ?? 3600}
+                min={config?.min_interval_seconds ?? 5}
+                max={config?.max_interval_seconds ?? 60}
+                step={5}
                 value={intervalInput}
                 onChange={(e) => setIntervalInput(Number(e.target.value))}
                 className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100"
@@ -392,8 +399,7 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
               </button>
             </div>
             <p className="mt-1 text-[11px] text-slate-500">
-              El bot revisa el mercado cada {config?.interval_seconds ?? status.interval_seconds}s
-              mientras la supervisión está conectada.
+              Corre en :{String(config?.interval_seconds ?? status.interval_seconds).padStart(2, "0")}, :{String(((config?.interval_seconds ?? status.interval_seconds) * 2) % 60).padStart(2, "0")}… y al cierre (:00) de cada vela 1m.
             </p>
           </div>
 
@@ -437,6 +443,45 @@ export function TradingPage({ onBack }: { onBack: () => void }) {
         </div>
 
         {resCfg && <div className="mb-4"><ResolutionPanel config={resCfg} onChanged={setResCfg} /></div>}
+
+        <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                Parámetros del bot (riesgo y entrada)
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Ajustables en caliente. “Riesgo por trade” es el % del balance que se pierde si toca el stop.
+              </p>
+            </div>
+            <button
+              disabled={busy}
+              onClick={saveThresholds}
+              className="rounded border border-emerald-700/60 bg-emerald-900/30 px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-50"
+            >
+              Guardar parámetros
+            </button>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+            {THRESHOLD_FIELDS.map((f) => (
+              <label key={f.key} className="text-[10px] text-slate-400">
+                <span className="mb-1 block">{f.label}{f.suffix ? ` (${f.suffix})` : ""}</span>
+                <input
+                  type="number"
+                  step={f.step}
+                  value={thresholdDraft[f.key] ?? ""}
+                  onChange={(e) => setThresholdDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100"
+                />
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-slate-600">
+            Riesgo actual: {status.thresholds.risk_per_trade_pct}% del balance (~
+            {account ? ((account.balance * (Number(thresholdDraft.risk_per_trade_pct ?? status.thresholds.risk_per_trade_pct)) ) / 100).toFixed(2) : "—"} {account?.currency ?? "USD"} por trade)
+            · máx. {status.thresholds.max_open_trades} abiertas · pérdida diaria {status.thresholds.max_daily_loss_pct}%.
+          </p>
+        </div>
 
         {/* Decisiones del bot - movido arriba para visibilidad inmediata */}
         <div className="mb-4 flex flex-col" style={{ minHeight: "220px", maxHeight: "420px" }}>

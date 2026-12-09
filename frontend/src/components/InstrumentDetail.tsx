@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import type { InstrumentDetail as Detail } from "../types";
-import { fmtPct, fmtPrice, fmtTime, sentimentLabel } from "../format";
+import { fmtCountdown, fmtPct, fmtPrice, fmtTime, resolutionSeconds, sentimentLabel } from "../format";
 import { CandleChart } from "./CandleChart";
 import { Icon } from "./Icon";
 
@@ -58,6 +59,13 @@ export function InstrumentDetail({
   const resolution = resolutionProp ?? detail.resolution ?? "MINUTE_15";
   const lastCandle = detail.candles_15m[detail.candles_15m.length - 1] ?? null;
   const activeFlags = detail.flags.filter((flag) => flag.status === "forming").length;
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const resSec = resolutionSeconds(resolution);
+  const countdown = lastCandle ? Math.max(0, lastCandle.ts + resSec - now) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -153,9 +161,17 @@ export function InstrumentDetail({
                 </span>
               </span>
             </div>
-            <span className="flex items-center gap-1 text-[10px] text-slate-500">
-              <Icon name="candles" size={12} />
-              Velas japonesas
+            <span className="flex items-center gap-3">
+              {countdown != null && (
+                <span className="flex items-center gap-1 rounded border border-[#2a3546] bg-[#10161f] px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+                  <Icon name="clock" size={11} className="text-amber-400" />
+                  Cierra en {fmtCountdown(countdown)}
+                </span>
+              )}
+              <span className="flex items-center gap-1 text-[10px] text-slate-500">
+                <Icon name="candles" size={12} />
+                Velas japonesas
+              </span>
             </span>
           </div>
 

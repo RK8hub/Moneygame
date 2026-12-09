@@ -113,6 +113,66 @@ def _compute_time_decay(flag: dict[str, Any], now_ts: int) -> float:
     return _clamp01(1.0 - hours / 24.0) * 2.0 - 1.0  # map to [-1, 1]
 
 
+def predict_next_candle(candles: list[dict[str, Any]] | None = None, lookback: int = 12) -> dict[str, Any]:
+    """Predice dirección de la PRÓXIMA VELA (no la figura) con una heurística determinista."""
+    series = list(candles or [])
+    if len(series) < 3:
+        return {
+            "direction": "bull",
+            "probability": 0.5,
+            "rationale": "Sin velas suficientes para estimar la próxima vela.",
+            "components": {"basis": "insufficient_data", "candles": len(series)},
+        }
+
+    recent = series[-max(3, lookback):]
+    closes = [float(c["close"]) for c in recent]
+    opens = [float(c["open"]) for c in recent]
+    highs = [float(c["high"]) for c in recent]
+    lows = [float(c["low"]) for c in recent]
+    last = recent[-1]
+    last_close = closes[-1]
+    last_open = opens[-1]
+
+    # Momentum: retorno de la ventana normalizado por rango medio.
+    ranges = [max(h - l, 1e-9) for h, l in zip(highs, lows)]
+    avg_range = sum(ranges) / len(ranges)
+    window_ret = (closes[-1] - closes[0]) / max(avg_range, 1e-9)
+    mom = _clamp(window_ret / 3.0, -1.0, 1.0)
+
+    # Sesgo de las últimas 3 velas (cuerpo).
+    tail = recent[-3:]
+    body_bias = sum((1.0 if float(c["close"]) >= float(c["open"]) else -1.0) for c in tail) / len(tail)
+
+    # Última vela.
+    last_body = (last_close - last_open) / max(float(last["high"]) - float(last["low"]), 1e-9)
+    last_body = _clamp(last_body, -1.0, 1.0)
+
+    score = 0.55 * mom + 0.30 * body_bias + 0.15 * last_body
+    if abs(score) < 0.02:
+        score = 0.02 if last_close >= last_open else -0.02
+    direction = "bull" if score >= 0 else "bear"
+
+    strength = min(1.0, abs(score))
+    probability = _clamp(0.52 + 0.33 * strength, 0.52, 0.9)
+
+    rationale = (
+        f"Momentum de ventana {mom:+.2f}; sesgo últimas 3 velas {body_bias:+.2f}; "
+        f"cuerpo última vela {last_body:+.2f} -> próxima vela {direction}"
+    )
+    return {
+        "direction": direction,
+        "probability": round(probability, 4),
+        "rationale": rationale,
+        "components": {
+            "basis": "next_candle",
+            "momentum": round(mom, 3),
+            "body_bias_3": round(body_bias, 3),
+            "last_body": round(last_body, 3),
+            "window": len(recent),
+        },
+    }
+
+
 def predict_next_flag(
     flags_15m: list[dict[str, Any]] | None = None,
     flags_daily: list[dict[str, Any]] | None = None,

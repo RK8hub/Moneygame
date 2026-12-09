@@ -22,8 +22,9 @@ ENABLED_KEY = "cfg_trading_enabled"
 INTERVAL_KEY = "cfg_trading_interval_seconds"
 MODE_KEY = "cfg_trading_mode"
 
-MIN_INTERVAL_SECONDS = 15
-MAX_INTERVAL_SECONDS = 3600
+# Revisión alineada a la vela de 1m: corre en los segundos :N, :2N, ..., :00.
+MIN_INTERVAL_SECONDS = 5
+MAX_INTERVAL_SECONDS = 60
 DEFAULT_INTERVAL_SECONDS = 30
 
 # Umbrales que se pueden ajustar en caliente (defaults = configuración actual).
@@ -36,6 +37,7 @@ THRESHOLD_SPECS: dict[str, tuple[type, float, float]] = {
     "risk_per_trade_pct": (float, 0.01, 100.0),
     "max_open_trades": (int, 1, 100),
     "max_daily_loss_pct": (float, 0.1, 100.0),
+    "max_notional_pct": (float, 1.0, 100.0),
     "max_hold_bars": (int, 1, 10000),
 }
 THRESHOLD_PREFIX = "cfg_thr_"
@@ -86,7 +88,9 @@ def trading_interval_seconds() -> int:
 
 def supervisor_ttl_seconds() -> int:
     """Tiempo máximo sin heartbeat del frontend antes de bloquear el bot."""
-    return max(45, 2 * trading_interval_seconds())
+    # Con cadencia alineada a 1m hay como mucho ~60s entre ejecuciones + margen.
+    interval = trading_interval_seconds()
+    return max(90, 60 + interval)
 
 
 def set_trading_interval(db: Session, seconds: int) -> int:

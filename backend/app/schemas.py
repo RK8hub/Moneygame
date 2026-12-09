@@ -42,6 +42,31 @@ class PredictionOut(BaseModel):
     probability: float
     rationale: str
     components: dict
+    operable: bool | None = None
+    skip_reason: str | None = None
+
+
+class CandlePredictionOut(BaseModel):
+    direction: str
+    probability: float
+    rationale: str
+    components: dict = {}
+
+
+class CandlePredictionHitOut(BaseModel):
+    candle_ts: int
+    direction: str
+    probability: float
+    actual_direction: str | None = None
+    correct: bool | None = None
+
+
+class CandlePredictionStatsOut(BaseModel):
+    n: int
+    hits: int
+    hit_rate: float | None = None
+    pending: int
+    recent: list[CandlePredictionHitOut] = []
 
 
 class CandleOut(BaseModel):
@@ -70,6 +95,8 @@ class InstrumentDetail(InstrumentSummary):
     candles_15m: list[CandleOut]
     candles_daily: list[CandleOut]
     news: list[NewsOut]
+    candle_prediction: CandlePredictionOut | None = None
+    candle_prediction_stats: CandlePredictionStatsOut | None = None
 
 
 class RefreshResult(BaseModel):

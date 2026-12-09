@@ -182,6 +182,8 @@ export default function App() {
           <AccountBar account={account} loading={accountLoading} />
           <ResolutionSwitcher
             options={[
+              { key: "MINUTE", label: "1m", seconds: 60 },
+              { key: "MINUTE_5", label: "5m", seconds: 300 },
               { key: "MINUTE_15", label: "15m", seconds: 900 },
               { key: "MINUTE_30", label: "30m", seconds: 1800 },
               { key: "HOUR", label: "1h", seconds: 3600 },

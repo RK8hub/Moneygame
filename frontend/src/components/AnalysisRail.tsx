@@ -79,7 +79,12 @@ export function AnalysisRail({ detail, live }: { detail: InstrumentDetail; live:
       <section className="border-b border-[#202936] p-3">
         <SectionTitle icon="target" title="Predicción" />
         <div className="mt-2">
-          <PredictionCard prediction={detail.prediction} />
+          <PredictionCard
+            prediction={detail.prediction}
+            candlePrediction={detail.candle_prediction}
+            candleStats={detail.candle_prediction_stats}
+            candles={detail.candles_15m}
+          />
         </div>
       </section>
 

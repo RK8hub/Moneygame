@@ -87,7 +87,7 @@ async def close_shared_client() -> None:
 
 
 def record_heartbeat() -> dict[str, Any]:
-    """Registra que el frontend (UI de Trading) está corriendo."""
+    """Registra un latido de la UI (informativo; el bot ya no depende de esto)."""
     global _last_heartbeat_at
     _last_heartbeat_at = time.time()
     if cycle_state.get("blocked_reason") == "sin_supervisor":
@@ -111,22 +111,23 @@ def supervisor_status() -> dict[str, Any]:
         "ttl_seconds": ttl,
         "interval_seconds": runtime_config.trading_interval_seconds(),
         "next_run_at": int(_next_run_at) if _next_run_at else None,
-        "required": True,
+        "required": False,
     }
 
 
 def supervisor_alive() -> bool:
-    return bool(supervisor_status()["connected"])
+    # Supervisión desactivada: el bot opera sin depender del frontend.
+    return True
 
 
 def start_auto_trader() -> None:
-    """Arranca el bucle del bot. Solo opera si hay heartbeat del frontend."""
+    """Arranca el bucle del bot (corre en segundo plano, sin depender de la UI)."""
     global _auto_task
     if _auto_task is not None and not _auto_task.done():
         return
     _auto_task = asyncio.create_task(_auto_loop(), name="moneygame-auto-trader")
     logger.info(
-        "Bucle de trading activo (intervalo %ss, requiere supervisión UI)",
+        "Bucle de trading activo (intervalo %ss, alineado a vela 1m)",
         runtime_config.trading_interval_seconds(),
     )
 
@@ -146,22 +147,39 @@ async def stop_auto_trader() -> None:
     await close_shared_client()
 
 
+def _next_aligned_run(interval: int, now: float | None = None) -> float:
+    """Próxima revisión alineada a la vela 1m: :interval, :2*interval, ..., :00 (cierre)."""
+    now = time.time() if now is None else now
+    interval = max(5, min(60, int(interval)))
+    base = math.floor(now / 60) * 60
+    for minute in range(3):
+        b = base + minute * 60
+        marks: list[float] = []
+        step = b + interval
+        while step < b + 60 - 0.001:
+            marks.append(step)
+            step += interval
+        marks.append(b + 60)  # cierre de vela siempre incluido
+        for t in marks:
+            if t > now + 0.05:
+                return t
+    return base + 120
+
+
 async def _auto_loop() -> None:
     global _next_run_at
     while True:
         interval = runtime_config.trading_interval_seconds()
-        _next_run_at = time.time() + interval
-        await asyncio.sleep(interval)
+        next_run = _next_aligned_run(interval)
+        _next_run_at = next_run
+        await asyncio.sleep(max(0, next_run - time.time()))
         _next_run_at = None
         if not settings.trading_enabled:
             cycle_state["blocked_reason"] = "bot_desactivado"
             continue
-        if not supervisor_alive():
-            cycle_state["blocked_reason"] = "sin_supervisor"
-            continue
         db = SessionLocal()
         try:
-            await run_cycle(db, supervised=True)
+            await run_cycle(db)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -314,6 +332,13 @@ def _log_once(key: str, epic: str, action: str, reason: str, resolution: str | N
 
 def _interval(resolution: str | None = None) -> int:
     return RESOLUTION_SECONDS.get(resolution or settings.flags_resolution, 900)
+
+
+def _max_age_bars(interval: int) -> int:
+    # En timeframes cortos (1m/5m) 3 velas expiran demasiado rápido; mínimo ~30 min.
+    if interval < 900:
+        return max(settings.signal_max_age_bars, math.ceil(1800 / interval))
+    return settings.signal_max_age_bars
 
 
 def _latest_candle(db: Session, instrument_id: int, resolution: str | None = None):
@@ -604,12 +629,13 @@ def _collect_candidates(db: Session, now: int) -> list[dict[str, Any]]:
                     resolution,
                 )
                 continue
-            if age_bars > settings.signal_max_age_bars:
+            max_age = _max_age_bars(interval)
+            if age_bars > max_age:
                 _log_once(
                     key,
                     instrument.epic,
                     "omitida",
-                    f"ruptura demasiado antigua ({age_bars:.1f} velas; máx {settings.signal_max_age_bars})",
+                    f"ruptura demasiado antigua ({age_bars:.1f} velas; máx {max_age})",
                     resolution,
                 )
                 continue
@@ -851,9 +877,6 @@ async def run_cycle(db: Session, supervised: bool = False) -> dict[str, Any]:
     if not settings.trading_enabled:
         return {"enabled": False}
 
-    if supervised and not supervisor_alive():
-        cycle_state["blocked_reason"] = "sin_supervisor"
-        return {"enabled": True, "blocked": "sin_supervisor"}
 
     async with _trading_lock:
         started = time.perf_counter()

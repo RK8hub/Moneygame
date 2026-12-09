@@ -119,6 +119,11 @@ export function InstrumentList({ instruments, selectedEpic, onSelect, onRemove }
                       <Icon name="x" size={11} />
                     </button>
                   </div>
+                  {pred?.skip_reason ? (
+                    <p className="mt-1 truncate text-[9px] text-slate-600" title={pred.skip_reason}>
+                      bot: {pred.skip_reason}
+                    </p>
+                  ) : null}
                 </div>
               </li>
             );

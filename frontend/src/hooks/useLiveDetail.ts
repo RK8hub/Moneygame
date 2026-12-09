@@ -116,6 +116,7 @@ export function useLiveDetail(
       pollTimer = window.setInterval(tick, 5_000);
     };
 
+
     const stopHeartbeat = () => {
       if (heartbeatTimer !== null) {
         window.clearInterval(heartbeatTimer);
@@ -218,6 +219,27 @@ export function useLiveDetail(
       };
     };
 
+    // Refresco lento: evalúa aciertos de predicción de vela (el WS no trae stats).
+    const refreshTimer = window.setInterval(async () => {
+      if (stopped) return;
+      try {
+        const data = await fetchInstrument(epic, 8, resolution ?? undefined);
+        if (stopped) return;
+        setDetail((current) =>
+          current
+            ? {
+                ...current,
+                prediction: data.prediction ?? current.prediction,
+                candle_prediction: data.candle_prediction ?? current.candle_prediction,
+                candle_prediction_stats: data.candle_prediction_stats ?? current.candle_prediction_stats,
+              }
+            : data,
+        );
+      } catch {
+        // ignore
+      }
+    }, 20_000);
+
     fetchInstrument(epic, 8, resolution ?? undefined)
       .then((data) => {
         if (stopped || gotSnapshot) return;
@@ -234,6 +256,7 @@ export function useLiveDetail(
       stopped = true;
       stopPolling();
       stopHeartbeat();
+      window.clearInterval(refreshTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
       ws = null;

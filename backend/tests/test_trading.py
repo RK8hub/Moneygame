@@ -18,23 +18,29 @@ def make_session():
 # --------------------------------------------------------------------------- #
 # Supervisión por heartbeat
 # --------------------------------------------------------------------------- #
-def test_supervisor_requires_recent_heartbeat(monkeypatch):
+def test_supervisor_heartbeat_is_informative(monkeypatch):
     monkeypatch.setattr(engine, "_last_heartbeat_at", None)
     assert engine.supervisor_status()["connected"] is False
 
     status = engine.record_heartbeat()
     assert status["connected"] is True
-    assert status["required"] is True
+    assert status["required"] is False
 
     monkeypatch.setattr(engine, "_last_heartbeat_at", time.time() - 10000)
-    assert engine.supervisor_alive() is False
+    assert engine.supervisor_status()["connected"] is False
+    assert engine.supervisor_alive() is True
 
 
-async def test_run_cycle_blocked_without_supervisor(monkeypatch):
+async def test_run_cycle_runs_without_supervisor(monkeypatch):
     monkeypatch.setattr(settings, "trading_enabled", True)
+    monkeypatch.setattr(settings, "trading_mode", "paper")
     monkeypatch.setattr(engine, "_last_heartbeat_at", None)
-    result = await engine.run_cycle(None, supervised=True)  # type: ignore[arg-type]
-    assert result == {"enabled": True, "blocked": "sin_supervisor"}
+    db = make_session()
+    try:
+        result = await engine.run_cycle(db)
+    finally:
+        db.close()
+    assert result == {"enabled": True, "mode": "paper", "closed": 0, "opened": 0}
 
 
 # --------------------------------------------------------------------------- #

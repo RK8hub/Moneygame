@@ -8,6 +8,8 @@ Todo es determinista: mismo historial → mismos pesos ajustados. No hay LLM.
 
 from __future__ import annotations
 
+from datetime import timezone
+
 import json
 import logging
 import math
@@ -88,9 +90,9 @@ def record_prediction(
 
 def evaluate_pending_predictions(db: Session, current_prices: dict[str, float]) -> int:
     """
-    Evalúa predicciones pendientes usando target/stop de la bandera vigente.
+    Evalúa predicciones pendientes contra la siguiente bandera que se complete.
 
-    Conservador: solo crea outcome cuando hay resultado (target/stop alcanzado).
+    Solo crea outcome cuando esa bandera ya existe.
     """
     from ..db import Flag
 
@@ -123,32 +125,21 @@ def evaluate_pending_predictions(db: Session, current_prices: dict[str, float]) 
             # Sin precio de entrada no se puede evaluar con precisión; se omite.
             continue
 
+        # La predicción es "dirección de la próxima bandera": se compara con la
+        # primera bandera con ruptura que empezó después de predecir.
+        created = int(pred.created_at.replace(tzinfo=timezone.utc).timestamp())
         flag = (
             db.query(Flag)
             .filter_by(instrument_id=instrument.id, resolution=pred.resolution)
-            .order_by(Flag.flag_end_ts.desc())
+            .filter(Flag.pole_start_ts > created, Flag.breakout_ts.isnot(None))
+            .order_by(Flag.pole_start_ts.asc())
             .first()
         )
-        if flag is None or flag.target is None or flag.stop is None:
+        if flag is None:
             continue
 
-        actual_direction: str | None = None
-        correct: bool | None = None
-        if pred.direction == "bull":
-            if current_price >= flag.target:
-                actual_direction, correct = "bull", True
-            elif current_price <= flag.stop:
-                actual_direction, correct = "bear", False
-        elif pred.direction == "bear":
-            if current_price <= flag.target:
-                actual_direction, correct = "bear", True
-            elif current_price >= flag.stop:
-                actual_direction, correct = "bull", False
-        else:
-            continue
-
-        if correct is None:
-            continue
+        actual_direction = flag.direction
+        correct = actual_direction == pred.direction
 
         pct_change = round((current_price - entry_price) / entry_price * 100, 4)
         outcome = PredictionOutcome(

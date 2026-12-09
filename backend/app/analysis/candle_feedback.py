@@ -6,12 +6,15 @@ para medir acierto real (base para ajustar pesos después).
 
 from __future__ import annotations
 
+import time
+
 import json
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from ..capital.client import RESOLUTION_SECONDS
 from ..db import Candle, CandlePrediction
 
 
@@ -57,7 +60,11 @@ def evaluate_candle_predictions(db: Session, *, instrument_id: int, resolution: 
     if not pending:
         return 0
     done = 0
+    interval = RESOLUTION_SECONDS.get(resolution, 900)
+    now = int(time.time())
     for pred in pending:
+        if pred.candle_ts + interval > now:
+            continue  # la vela aún no ha cerrado
         candle = (
             db.query(Candle)
             .filter_by(instrument_id=instrument_id, resolution=resolution, ts=pred.candle_ts)
